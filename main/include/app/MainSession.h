@@ -1,0 +1,73 @@
+#pragma once
+
+#include <ui/Session.h>
+
+#include <QString>
+
+#include <functional>
+
+namespace ui {
+class TabMenuBar;
+}
+
+namespace app {
+
+class DebugBar;
+class Evaluator;
+class ProjectController;
+class GeometryView;
+class Viewport;
+
+class MainSession : public ui::Session {
+    Q_OBJECT
+
+public:
+    enum class FileChoice { Open, Save, ImportObj, ExportObj };
+    enum class Decision { Save, Discard, Cancel };
+    using FileChooser = std::function<QString(FileChoice, const QString& suggestion)>;
+    using Confirmer = std::function<Decision(const QString& name)>;
+
+    explicit MainSession(QObject* parent = nullptr);
+
+    ui::TabMenuBar* tabs() const { return tabs_; }
+    GeometryView* geometryView() const { return geometry_; }
+    DebugBar* debugBar() const { return debugBar_; }
+    Viewport* viewport() const { return viewport_; }
+    Evaluator* evaluator() const { return evaluator_; }
+    ProjectController* project() const { return project_; }
+    int fileTab() const { return fileTab_; }
+    int geometryTab() const { return geometryTab_; }
+
+    void fileAction(const QString& id);
+    void setFileChooser(FileChooser chooser) { chooser_ = std::move(chooser); }
+    void setConfirmer(Confirmer confirmer) { confirmer_ = std::move(confirmer); }
+
+    bool canClose() override;
+
+protected:
+    void onEnter() override;
+
+private:
+    void showResult();
+    void updateTitle();
+    void report(const QString& text, bool error);
+    bool confirmDiscard();
+    bool saveCurrent();
+    bool saveAsFlow();
+    QString choose(FileChoice choice, const QString& suggestion);
+    Decision confirm(const QString& name);
+
+    ui::TabMenuBar* tabs_;
+    GeometryView* geometry_;
+    DebugBar* debugBar_;
+    Viewport* viewport_;
+    Evaluator* evaluator_;
+    ProjectController* project_;
+    int fileTab_ = 0;
+    int geometryTab_ = 1;
+    QString lastDir_;
+    FileChooser chooser_;
+    Confirmer confirmer_;
+};
+
+}  // namespace app
