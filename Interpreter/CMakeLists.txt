@@ -2,8 +2,12 @@ add_library(interpreter STATIC
     include/cad/geometry_api.h
     include/cad/blocks.h
     include/cad/obj.h
+    include/cad/mesh_ops.h
+    include/cad/selection.h
     src/shapes.h
     src/shapes.cpp
+    src/mesh_ops.cpp
+    src/selection.cpp
     src/blocks.cpp
     src/modifiers.cpp
     src/build.cpp

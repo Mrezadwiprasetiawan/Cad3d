@@ -31,6 +31,9 @@ public:
         : name_(std::move(name)), log_(log), finishAfterMs_(finishAfterMs) {}
 
     void done() { finish(); }
+    void pushChild(Probe* child) { push(child); }
+    bool veto = false;
+    bool canClose() override { return !veto; }
 
 protected:
     void onEnter() override {
@@ -130,11 +133,51 @@ void testCloseVeto() {
     CHECK(allowed.isAccepted());
 }
 
+void testPush() {
+    std::vector<QString> log;
+    ui::SessionHost host;
+    auto* base = host.emplace<Probe>(QStringLiteral("A"), log, -1);
+    host.start();
+    host.show();
+    QPointer<ui::View> baseView = base->view();
+
+    base->pushChild(new Probe(QStringLiteral("S"), log, -1));
+    CHECK(waitFor([&] { return host.current() != base; }));
+    ui::Session* settings = host.current();
+    CHECK(settings && settings != base && !base->isActive() && settings->isActive());
+    CHECK(baseView && !baseView->isVisible() && settings->view()->isVisible());
+    CHECK(toList(log) == (QStringList{"A:enter", "A:leave", "S:enter"}));
+
+    base->veto = true;
+    QCloseEvent denied;
+    QCoreApplication::sendEvent(&host, &denied);
+    CHECK(!denied.isAccepted());
+    base->veto = false;
+
+    static_cast<Probe*>(settings)->done();
+    CHECK(waitFor([&] { return host.current() == base; }));
+    CHECK(base->isActive() && baseView && baseView->isVisible());
+    CHECK(toList(log) == (QStringList{"A:enter", "A:leave", "S:enter", "S:leave", "A:enter"}));
+
+    base->done();
+    bool finished = false;
+    QObject::connect(&host, &ui::SessionHost::allFinished, &host, [&] { finished = true; });
+    CHECK(waitFor([&] { return finished; }));
+
+    std::vector<QString> otherLog;
+    ui::SessionHost second;
+    auto* only = second.emplace<Probe>(QStringLiteral("B"), otherLog, -1);
+    CHECK(only->isActive() == false);
+    only->pushChild(new Probe(QStringLiteral("X"), otherLog, -1));
+    CHECK(second.current() == nullptr);
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     testSequence();
     testStartTwice();
     testCloseVeto();
+    testPush();
     if (failures == 0)
         std::puts("session-test: ok");
     return failures == 0 ? 0 : 1;

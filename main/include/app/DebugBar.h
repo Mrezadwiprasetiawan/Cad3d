@@ -20,6 +20,8 @@ signals:
     void optionsChanged(const app::ViewportOptions& options);
 
 private:
+    void retranslate();
+
     QCheckBox* axis_;
     QCheckBox* scale_;
     QCheckBox* xray_;

@@ -14,6 +14,13 @@ void Session::finish() {
         emit finished();
 }
 
+void Session::push(Session* session) {
+    if (active_ && session)
+        emit pushRequested(session);
+    else
+        delete session;
+}
+
 void Session::enter() {
     active_ = true;
     onEnter();

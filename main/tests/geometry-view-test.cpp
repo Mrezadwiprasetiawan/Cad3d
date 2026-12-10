@@ -1,11 +1,14 @@
+#include <app/Language.h>
 #include <app/BlockCard.h>
 #include <app/GeometryView.h>
 
+#include <ui/ChoiceField.h>
 #include <ui/NumberField.h>
 
 #include <QApplication>
 #include <QAction>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QMenu>
 #include <QToolButton>
 
@@ -179,6 +182,12 @@ void testModifiers() {
             triggered = true;
         }
     CHECK(triggered);
+    {
+        QStringList labels;
+        for (QAction* action : add->menu()->actions())
+            labels << action->text();
+        CHECK(labels.contains(QStringLiteral("Subdivisi (perhalus)")));
+    }
     flush();
     CHECK(changes == 1);
     CHECK(view.document().blocks[0].modifiers.size() == 1);
@@ -200,6 +209,172 @@ void testModifiers() {
     CHECK(view.findChildren<ui::NumberField*>().size() == fieldsBefore);
 }
 
+void testTwoModifiers() {
+    app::GeometryView view;
+    view.resize(460, 900);
+    view.show();
+    view.addBlock(QStringLiteral("cube"));
+    flush();
+    auto* card = view.findChildren<app::BlockCard*>().first();
+    auto* add = card->findChild<QToolButton*>(QStringLiteral("addModifier"));
+    for (int i = 0; i < 2; ++i) {
+        for (QAction* action : add->menu()->actions())
+            if (action->text() == QStringLiteral("Cermin"))
+                action->trigger();
+        flush();
+        card = view.findChildren<app::BlockCard*>().first();
+        add = card->findChild<QToolButton*>(QStringLiteral("addModifier"));
+    }
+    CHECK(view.document().blocks[0].modifiers.size() == 2);
+    CHECK(view.findChildren<QToolButton*>(QStringLiteral("removeModifier")).size() == 2);
+
+    auto fields = view.findChildren<ui::NumberField*>();
+    ui::NumberField* secondNormalY = fields[fields.size() - 5];
+    secondNormalY->setFocus();
+    secondNormalY->selectAll();
+    key(secondNormalY, Qt::Key_5, "5");
+    key(secondNormalY, Qt::Key_Return);
+    CHECK(view.document().blocks[0].modifiers[1].values[1] == 5.0);
+    CHECK(view.document().blocks[0].modifiers[0].values[1] == 0.0);
+
+    view.findChildren<QToolButton*>(QStringLiteral("removeModifier")).first()->click();
+    flush();
+    CHECK(view.document().blocks[0].modifiers.size() == 1);
+    CHECK(view.document().blocks[0].modifiers[0].values[1] == 5.0);
+}
+
+void testMirrorWithSubdivision() {
+    app::GeometryView view;
+    view.resize(460, 900);
+    view.show();
+    view.addBlock(QStringLiteral("cube"));
+    flush();
+    for (const char* label : {"Cermin", "Subdivisi (perhalus)"}) {
+        auto* card = view.findChildren<app::BlockCard*>().first();
+        auto* add = card->findChild<QToolButton*>(QStringLiteral("addModifier"));
+        for (QAction* action : add->menu()->actions())
+            if (action->text() == QString::fromUtf8(label))
+                action->trigger();
+        flush();
+    }
+    const auto& modifiers = view.document().blocks[0].modifiers;
+    CHECK(modifiers.size() == 2 && modifiers[0].type == "mirror" && modifiers[1].type == "subdivision");
+    CHECK(modifiers[1].values.size() == 4);
+
+    auto choices = view.findChildren<ui::ChoiceField*>();
+    CHECK(choices.size() == 2);
+    Q_EMIT choices[0]->activated(1);
+    flush();
+    CHECK(view.document().blocks[0].modifiers[1].values[1] == 1.0);
+    CHECK(view.document().blocks[0].modifiers[0].values == std::vector<double>({1, 0, 0, 0, 0, 0}));
+
+    auto fields = view.findChildren<ui::NumberField*>();
+    ui::NumberField* level = nullptr;
+    for (auto* f : fields)
+        if (f->toolTip().startsWith(QLatin1String("Level")))
+            level = f;
+    CHECK(level);
+    level->setFocus();
+    level->selectAll();
+    key(level, Qt::Key_3, "3");
+    key(level, Qt::Key_Return);
+    CHECK(view.document().blocks[0].modifiers[1].values[0] == 3.0);
+    const cad::EvalResult result = cad::build(view.document());
+    CHECK(result.ok() && result.scene.parts.size() == 1);
+}
+
+void testSelections() {
+    app::GeometryView view;
+    view.resize(460, 800);
+    view.show();
+    view.addBlock(QStringLiteral("cube"));
+    flush();
+
+    CHECK(!view.findChild<QToolButton*>(QStringLiteral("addElement")));
+    auto* card = view.findChildren<app::BlockCard*>().first();
+    auto* addModifier = card->findChild<QToolButton*>(QStringLiteral("addModifier"));
+    for (QAction* action : addModifier->menu()->actions())
+        if (action->text() == QStringLiteral("Geser"))
+            action->trigger();
+    flush();
+    CHECK(view.document().blocks[0].modifiers.size() == 1);
+    const cad::Selection& selection = view.document().blocks[0].modifiers[0].selection;
+    CHECK(selection.kind == cad::SelectionKind::Vertex && selection.indices == std::vector<int>{0});
+
+    view.setSelectionInfos({{0, 0, 8, {"Titik 1 / 8 contoh"}}});
+    auto* info = view.findChild<QLabel*>(QStringLiteral("selectionInfo"));
+    CHECK(info && info->text() == QStringLiteral("Titik 1 / 8 contoh"));
+
+    int changes = 0;
+    QObject::connect(&view, &app::GeometryView::changed, [&] { ++changes; });
+    view.findChild<QToolButton*>(QStringLiteral("selectionNext"))->click();
+    CHECK(view.document().blocks[0].modifiers[0].selection.indices == std::vector<int>{1} && changes == 1);
+    view.findChild<QToolButton*>(QStringLiteral("selectionPrevious"))->click();
+    view.findChild<QToolButton*>(QStringLiteral("selectionPrevious"))->click();
+    CHECK(view.document().blocks[0].modifiers[0].selection.indices == std::vector<int>{7});
+    view.findChild<QToolButton*>(QStringLiteral("selectionNext"))->click();
+    CHECK(view.document().blocks[0].modifiers[0].selection.indices == std::vector<int>{0});
+
+    view.findChild<QToolButton*>(QStringLiteral("addElement"))->click();
+    flush();
+    CHECK(view.document().blocks[0].modifiers[0].selection.indices == (std::vector<int>{0, 1}));
+    CHECK(view.findChildren<QLabel*>(QStringLiteral("selectionInfo")).size() == 2);
+    view.findChildren<QToolButton*>(QStringLiteral("removeElement")).first()->click();
+    flush();
+    CHECK(view.document().blocks[0].modifiers[0].selection.indices == std::vector<int>{1});
+
+    auto* kind = view.findChild<ui::ChoiceField*>(QStringLiteral("selectionKind"));
+    CHECK(kind && kind->count() == 3 && kind->index() == 0);
+    Q_EMIT kind->activated(2);
+    flush();
+    CHECK(view.document().blocks[0].modifiers[0].selection.kind == cad::SelectionKind::Face);
+    CHECK(view.document().blocks[0].modifiers[0].selection.indices == std::vector<int>{0});
+
+    for (QAction* action : view.findChildren<app::BlockCard*>().first()
+                               ->findChild<QToolButton*>(QStringLiteral("addModifier"))->menu()->actions())
+        if (action->text() == QStringLiteral("Extrude"))
+            action->trigger();
+    flush();
+    CHECK(view.document().blocks[0].modifiers.size() == 2);
+    const auto kinds = view.findChildren<ui::ChoiceField*>(QStringLiteral("selectionKind"));
+    CHECK(kinds.size() == 2 && kinds[1]->count() == 1);
+}
+
+void testLibrary() {
+    app::GeometryView view;
+    view.resize(460, 800);
+    view.show();
+    view.addBlock(QStringLiteral("cube"));
+    flush();
+
+    int bakes = -2;
+    QObject::connect(&view, &app::GeometryView::bakeRequested, [&](int block) { bakes = block; });
+    view.findChild<QToolButton*>(QStringLiteral("bake"))->click();
+    CHECK(bakes == 0);
+
+    auto mesh = std::make_shared<cad::Mesh>(cad::build(view.document()).scene.parts[0].mesh);
+    int libraryChanges = 0;
+    QObject::connect(&view, &app::GeometryView::libraryChanged, [&] { ++libraryChanges; });
+    view.addToLibrary(QStringLiteral("Kotak"), mesh);
+    view.addToLibrary(QStringLiteral("Kotak"), mesh);
+    flush();
+    CHECK(view.library().size() == 2 && libraryChanges == 2);
+    CHECK(view.library()[0].name == "Kotak" && view.library()[1].name == "Kotak 2");
+
+    const auto groups = app::GeometryView::menuGroups(view.library());
+    CHECK(groups.size() == 3 && groups[2].items.size() == 2 && groups[2].items[0].id == QStringLiteral("lib:0"));
+
+    view.addBlock(QStringLiteral("lib:1"));
+    CHECK(view.document().blocks.size() == 2 && view.document().blocks[1].type == "mesh" &&
+          view.document().blocks[1].mesh == mesh && view.document().blocks[1].name == "Kotak 2");
+    view.addChild({0}, QStringLiteral("lib:0"));
+    CHECK(view.document().blocks[0].children.size() == 1 && view.document().blocks[0].children[0].mesh == mesh);
+    view.addBlock(QStringLiteral("lib:9"));
+    CHECK(view.document().blocks.size() == 2);
+    const cad::EvalResult result = cad::build(view.document());
+    CHECK(result.ok() && result.scene.parts.size() == 3);
+}
+
 void testMenuGroups() {
     const auto groups = app::GeometryView::menuGroups();
     CHECK(groups.size() == 3);
@@ -213,10 +388,15 @@ void testMenuGroups() {
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    app::Language::instance().install(app::Language::prepare(app::Language::directory(), QStringLiteral("id")));
     testAddAndEdit();
     testRemove();
     testChildren();
     testModifiers();
+    testTwoModifiers();
+    testMirrorWithSubdivision();
+    testSelections();
+    testLibrary();
     testMenuGroups();
     if (failures == 0)
         std::puts("geometry-view-test: ok");

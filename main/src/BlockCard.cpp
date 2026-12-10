@@ -1,16 +1,38 @@
 #include <app/BlockCard.h>
+#include <app/Language.h>
 
+#include <ui/ChoiceField.h>
 #include <ui/NumberField.h>
 #include <ui/Theme.h>
 
+#include <QCheckBox>
 #include <QLabel>
 #include <QAction>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPainter>
 #include <QToolButton>
+#include <QSignalBlocker>
+
+#include <algorithm>
+#include <cmath>
 
 namespace app {
+
+namespace {
+
+QString idPrefix(const std::string& id) {
+    const std::size_t dot = id.find('.');
+    return QString::fromStdString(dot == std::string::npos ? id : id.substr(0, dot));
+}
+
+QString groupKey(const std::string& group) {
+    QString key = QString::fromStdString(group).toLower();
+    key.replace(QLatin1Char(' '), QLatin1Char('_'));
+    return QStringLiteral("group.") + key;
+}
+
+}  // namespace
 
 namespace {
 
@@ -24,7 +46,8 @@ void mute(QWidget* widget) {
 
 }  // namespace
 
-BlockCard::BlockCard(const cad::BlockType& type, const cad::Block& block, int number, QWidget* parent)
+BlockCard::BlockCard(const cad::BlockType& type, const cad::Block& block, int number,
+                     const std::vector<cad::LibraryMesh>& library, QWidget* parent)
     : ui::View(Orientation::Vertical, parent), collapsed_(block.collapsed) {
     setSpacing(6);
 
@@ -42,16 +65,16 @@ BlockCard::BlockCard(const cad::BlockType& type, const cad::Block& block, int nu
         emit collapseToggled(collapsed_);
     });
 
-    QString titleText = QStringLiteral("%1 \u00B7 %2").arg(number).arg(QString::fromStdString(type.label));
+    QString titleText = QStringLiteral("%1 \u00B7 %2").arg(number).arg(translateOr(QStringLiteral("block.") + QString::fromStdString(type.id), QString::fromStdString(type.label)));
     if (!block.children.empty())
-        titleText += QStringLiteral(" (%1 anak)").arg(block.children.size());
+        titleText += QStringLiteral(" ") + translate("card.children", {QString::number(block.children.size())});
     auto* title = header->emplace<QLabel>(titleText);
     QFont titleFont = title->font();
     titleFont.setBold(true);
     title->setFont(titleFont);
 
     auto* name = new QLineEdit;
-    name->setPlaceholderText(QStringLiteral("Nama (opsional)"));
+    name->setPlaceholderText(translate("card.name.placeholder"));
     name->setText(QString::fromStdString(block.name));
     header->add(name, 1);
     connect(name, &QLineEdit::textEdited, this, &BlockCard::nameEdited);
@@ -59,7 +82,7 @@ BlockCard::BlockCard(const cad::BlockType& type, const cad::Block& block, int nu
     auto* addChild = new QToolButton;
     addChild->setObjectName(QStringLiteral("addChild"));
     addChild->setText(QStringLiteral("+"));
-    addChild->setToolTip(QStringLiteral("Tambah anak"));
+    addChild->setToolTip(translate("card.child.add"));
     addChild->setAutoRaise(true);
     addChild->setCursor(Qt::PointingHandCursor);
     addChild->setPopupMode(QToolButton::InstantPopup);
@@ -81,13 +104,30 @@ BlockCard::BlockCard(const cad::BlockType& type, const cad::Block& block, int nu
             connect(action, &QAction::triggered, this, [this, id] { emit childRequested(id); });
         }
     }
+    if (!library.empty()) {
+        menu->addSection(translate("card.library"));
+        for (std::size_t i = 0; i < library.size(); ++i) {
+            const QString id = QStringLiteral("lib:%1").arg(i);
+            QAction* action = menu->addAction(QString::fromStdString(library[i].name));
+            connect(action, &QAction::triggered, this, [this, id] { emit childRequested(id); });
+        }
+    }
     addChild->setMenu(menu);
     header->add(addChild);
+
+    auto* bake = new QToolButton;
+    bake->setObjectName(QStringLiteral("bake"));
+    bake->setText(QStringLiteral("\u2B12"));
+    bake->setToolTip(translate("card.bake.tooltip"));
+    bake->setAutoRaise(true);
+    bake->setCursor(Qt::PointingHandCursor);
+    header->add(bake);
+    connect(bake, &QToolButton::clicked, this, &BlockCard::bakeRequested);
 
     auto* remove = new QToolButton;
     remove->setObjectName(QStringLiteral("remove"));
     remove->setText(QStringLiteral("\u00D7"));
-    remove->setToolTip(QStringLiteral("Hapus block (beserta anaknya)"));
+    remove->setToolTip(translate("card.remove.tooltip"));
     remove->setAutoRaise(true);
     remove->setCursor(Qt::PointingHandCursor);
     header->add(remove);
@@ -98,11 +138,15 @@ BlockCard::BlockCard(const cad::BlockType& type, const cad::Block& block, int nu
     body_->setSpacing(6);
 
     if (block.mesh) {
-        auto* info = body_->emplace<QLabel>(QStringLiteral("Mesh: %1 titik, %2 segitiga")
-                                                .arg(block.mesh->positions.size() / 3)
-                                                .arg(block.mesh->indices.size() / 3));
+        auto* info = body_->emplace<QLabel>(translate(
+            "card.mesh.info",
+            {QString::number(block.mesh->positions.size() / 3),
+             QString::number(block.mesh->faceSizes.empty() ? block.mesh->indices.size() / 3
+                                                            : block.mesh->faceSizes.size()),
+             QString::number(block.mesh->indices.size() / 3)}));
         mute(info);
     }
+    scope_ = QStringLiteral("block");
     addParams(body_, type.params, block.values, true, [this](int k, double v) { emit valueEdited(k, v); });
     addModifiers(body_, block);
 
@@ -113,7 +157,7 @@ void BlockCard::setCollapsed(bool collapsed) {
     collapsed_ = collapsed;
     body_->setVisible(!collapsed);
     toggle_->setText(collapsed ? QStringLiteral("\u25B8") : QStringLiteral("\u25BE"));
-    toggle_->setToolTip(collapsed ? QStringLiteral("Buka") : QStringLiteral("Ciutkan"));
+    toggle_->setToolTip(collapsed ? translate("card.expand") : translate("card.collapse"));
 }
 
 void BlockCard::addParams(ui::View* body, const std::vector<cad::ParamDesc>& params,
@@ -123,7 +167,7 @@ void BlockCard::addParams(ui::View* body, const std::vector<cad::ParamDesc>& par
     while (i < count) {
         const std::string group = params[static_cast<std::size_t>(i)].group;
         if (showGroups) {
-            auto* caption = body->emplace<QLabel>(QString::fromStdString(group));
+            auto* caption = body->emplace<QLabel>(translateOr(groupKey(group), QString::fromStdString(group)));
             QFont font = caption->font();
             font.setPointSizeF(font.pointSizeF() * 0.9);
             caption->setFont(font);
@@ -141,8 +185,117 @@ void BlockCard::addParams(ui::View* body, const std::vector<cad::ParamDesc>& par
     }
 }
 
+void BlockCard::setSelectionInfo(int modifier, const QStringList& texts) {
+    if (modifier < 0 || modifier >= static_cast<int>(selectionTexts_.size()))
+        return;
+    selectionTexts_[static_cast<std::size_t>(modifier)] = texts;
+    fillSelectionRows(modifier);
+}
+
+void BlockCard::fillSelectionRows(int modifier) {
+    const auto m = static_cast<std::size_t>(modifier);
+    if (m >= selectionLists_.size() || !selectionLists_[m])
+        return;
+    const QList<QLabel*> labels = selectionLists_[m]->findChildren<QLabel*>(QStringLiteral("selectionInfo"));
+    for (QLabel* label : labels) {
+        const int element = label->property("element").toInt();
+        label->setText(element >= 0 && element < selectionTexts_[m].size() ? selectionTexts_[m][element]
+                                                                          : QStringLiteral("..."));
+    }
+}
+
+void BlockCard::addSelectionEditor(ui::View* entry, int modifier, const cad::ModifierType& type,
+                                   const cad::Selection& selection) {
+    auto* caption = entry->emplace<QLabel>(translate("card.selection"));
+    QFont font = caption->font();
+    font.setPointSizeF(font.pointSizeF() * 0.9);
+    caption->setFont(font);
+    mute(caption);
+
+    auto* kindRow = entry->emplace<ui::View>(Orientation::Horizontal);
+    kindRow->setPadding(0);
+    kindRow->setSpacing(4);
+    auto* kindLabel = kindRow->emplace<QLabel>(translate("card.selection.kind"));
+    kindLabel->setMinimumWidth(kRowLabelWidth);
+    auto* kind = new ui::ChoiceField;
+    kind->setObjectName(QStringLiteral("selectionKind"));
+    std::vector<int> kinds;
+    QStringList labels;
+    const char* names[] = {"card.selection.vertex", "card.selection.edge", "card.selection.face"};
+    for (int k = 0; k < 3; ++k) {
+        if (type.selectionKinds & (1u << k)) {
+            kinds.push_back(k);
+            labels << translate(names[k]);
+        }
+    }
+    kind->setChoices(labels);
+    const auto at = std::find(kinds.begin(), kinds.end(), static_cast<int>(selection.kind));
+    kind->setIndex(at == kinds.end() ? 0 : static_cast<int>(at - kinds.begin()));
+    kindRow->add(kind, 1);
+    connect(kind, &ui::ChoiceField::indexChanged, this, [this, modifier, kinds](int i) {
+        if (i >= 0 && i < static_cast<int>(kinds.size()))
+            emit modifierKindChanged(modifier, kinds[static_cast<std::size_t>(i)]);
+    });
+
+    auto* list = entry->emplace<ui::View>(Orientation::Vertical);
+    list->setPadding(0);
+    list->setSpacing(2);
+    selectionLists_[static_cast<std::size_t>(modifier)] = list;
+
+    for (std::size_t e = 0; e < selection.indices.size(); ++e) {
+        const int element = static_cast<int>(e);
+        auto* row = list->emplace<ui::View>(Orientation::Horizontal);
+        row->setPadding(0);
+        row->setSpacing(4);
+        auto* previous = new QToolButton;
+        previous->setObjectName(QStringLiteral("selectionPrevious"));
+        previous->setText(QStringLiteral("\u25C0"));
+        previous->setToolTip(translate("card.selection.previous"));
+        previous->setCursor(Qt::PointingHandCursor);
+        row->add(previous);
+        auto* info = new QLabel(QStringLiteral("..."));
+        info->setObjectName(QStringLiteral("selectionInfo"));
+        info->setProperty("element", element);
+        info->setWordWrap(true);
+        info->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        info->setToolTip(translate("card.selection.info.tooltip"));
+        row->add(info, 1);
+        auto* next = new QToolButton;
+        next->setObjectName(QStringLiteral("selectionNext"));
+        next->setText(QStringLiteral("\u25B6"));
+        next->setToolTip(translate("card.selection.next"));
+        next->setCursor(Qt::PointingHandCursor);
+        row->add(next);
+        auto* remove = new QToolButton;
+        remove->setObjectName(QStringLiteral("removeElement"));
+        remove->setText(QStringLiteral("\u00D7"));
+        remove->setToolTip(translate("card.selection.remove"));
+        remove->setAutoRaise(true);
+        remove->setCursor(Qt::PointingHandCursor);
+        row->add(remove);
+        connect(previous, &QToolButton::clicked, this,
+                [this, modifier, element] { emit modifierElementStepped(modifier, element, -1); });
+        connect(next, &QToolButton::clicked, this,
+                [this, modifier, element] { emit modifierElementStepped(modifier, element, 1); });
+        connect(remove, &QToolButton::clicked, this,
+                [this, modifier, element] { emit modifierElementRemoved(modifier, element); });
+    }
+
+    auto* addRow = entry->emplace<ui::View>(Orientation::Horizontal);
+    addRow->setPadding(0);
+    addRow->setSpacing(4);
+    auto* add = new QToolButton;
+    add->setObjectName(QStringLiteral("addElement"));
+    add->setText(translate("card.selection.add"));
+    add->setToolTip(translate("card.selection.add.tooltip"));
+    add->setCursor(Qt::PointingHandCursor);
+    addRow->add(add);
+    addRow->addStretch();
+    connect(add, &QToolButton::clicked, this, [this, modifier] { emit modifierElementAdded(modifier); });
+}
+
 void BlockCard::addModifiers(ui::View* body, const cad::Block& block) {
-    auto* caption = body->emplace<QLabel>(QStringLiteral("Modifier"));
+    auto* caption = body->emplace<QLabel>(translate("card.modifier"));
     QFont font = caption->font();
     font.setPointSizeF(font.pointSizeF() * 0.9);
     caption->setFont(font);
@@ -151,28 +304,30 @@ void BlockCard::addModifiers(ui::View* body, const cad::Block& block) {
     auto* row = body->emplace<ui::View>(Orientation::Horizontal);
     row->setPadding(0);
     row->setSpacing(4);
-    auto* rowLabel = row->emplace<QLabel>(QStringLiteral("Modifier"));
+    auto* rowLabel = row->emplace<QLabel>(translate("card.modifier"));
     rowLabel->setMinimumWidth(kRowLabelWidth);
 
     auto* add = new QToolButton;
     add->setObjectName(QStringLiteral("addModifier"));
-    add->setText(QStringLiteral("+ Tambah"));
-    add->setToolTip(QStringLiteral("Tambah modifier"));
+    add->setText(translate("card.modifier.add"));
+    add->setToolTip(translate("card.modifier.add.tooltip"));
     add->setCursor(Qt::PointingHandCursor);
     add->setPopupMode(QToolButton::InstantPopup);
     add->setStyleSheet(QStringLiteral("QToolButton::menu-indicator { image: none; }"));
     auto* menu = new QMenu(add);
     for (const cad::ModifierType& type : cad::modifierTypes()) {
         const QString id = QString::fromStdString(type.id);
-        QAction* action = menu->addAction(QString::fromStdString(type.label));
+        QAction* action = menu->addAction(translateOr(QStringLiteral("modifier.") + id, QString::fromStdString(type.label)));
         connect(action, &QAction::triggered, this, [this, id] { emit modifierAddRequested(id); });
     }
     if (cad::modifierTypes().empty())
-        menu->addAction(QStringLiteral("Belum ada"))->setEnabled(false);
+        menu->addAction(translate("menu.empty"))->setEnabled(false);
     add->setMenu(menu);
     row->add(add);
     row->addStretch();
 
+    selectionLists_.assign(block.modifiers.size(), nullptr);
+    selectionTexts_.assign(block.modifiers.size(), QStringList{});
     for (std::size_t m = 0; m < block.modifiers.size(); ++m) {
         const cad::Modifier& modifier = block.modifiers[m];
         const cad::ModifierType* type = cad::findModifierType(modifier.type);
@@ -191,7 +346,7 @@ void BlockCard::addModifiers(ui::View* body, const cad::Block& block) {
 
         auto* header = entry->emplace<ui::View>(Orientation::Horizontal);
         header->setPadding(0);
-        auto* title = header->emplace<QLabel>(QString::fromStdString(type->label));
+        auto* title = header->emplace<QLabel>(translateOr(QStringLiteral("modifier.") + QString::fromStdString(type->id), QString::fromStdString(type->label)));
         QFont titleFont = title->font();
         titleFont.setBold(true);
         title->setFont(titleFont);
@@ -199,12 +354,15 @@ void BlockCard::addModifiers(ui::View* body, const cad::Block& block) {
         auto* remove = new QToolButton;
         remove->setObjectName(QStringLiteral("removeModifier"));
         remove->setText(QStringLiteral("\u00D7"));
-        remove->setToolTip(QStringLiteral("Hapus modifier"));
+        remove->setToolTip(translate("card.modifier.remove.tooltip"));
         remove->setAutoRaise(true);
         remove->setCursor(Qt::PointingHandCursor);
         header->add(remove);
         connect(remove, &QToolButton::clicked, this, [this, index] { emit modifierRemoveRequested(index); });
 
+        if (type->usesSelection)
+            addSelectionEditor(entry, index, *type, modifier.selection);
+        scope_ = QStringLiteral("modifier.") + QString::fromStdString(type->id);
         addParams(entry, type->params, modifier.values, false,
                   [this, index](int k, double v) { emit modifierValueEdited(index, k, v); });
     }
@@ -216,7 +374,8 @@ void BlockCard::addRow(ui::View* body, const std::vector<cad::ParamDesc>& params
     row->setPadding(0);
     row->setSpacing(4);
 
-    auto* rowLabel = row->emplace<QLabel>(QString::fromStdString(params[static_cast<std::size_t>(begin)].row));
+    auto* rowLabel = row->emplace<QLabel>(translateOr(scope_ + QStringLiteral(".param.") + idPrefix(params[static_cast<std::size_t>(begin)].id),
+                                                           QString::fromStdString(params[static_cast<std::size_t>(begin)].row)));
     rowLabel->setMinimumWidth(kRowLabelWidth);
 
     const bool multiple = end - begin > 1;
@@ -228,15 +387,35 @@ void BlockCard::addRow(ui::View* body, const std::vector<cad::ParamDesc>& params
             mute(axis);
         }
 
+        if (param.kind == cad::ParamKind::Choice) {
+            auto* choice = new ui::ChoiceField;
+            QStringList items;
+            for (std::size_t o = 0; o < param.options.size(); ++o)
+                items << translateOr(scope_ + QStringLiteral(".option.") + QString::fromStdString(param.id) + QLatin1Char('.') + QString::number(o),
+                                     QString::fromStdString(param.options[o]));
+            choice->setChoices(items);
+            const int current = static_cast<std::size_t>(k) < values.size() ? static_cast<int>(std::lround(values[static_cast<std::size_t>(k)])) : 0;
+            choice->setIndex(current);
+            row->add(choice, 1);
+            connect(choice, &ui::ChoiceField::indexChanged, this, [onEdit, k](int i) { onEdit(k, i); });
+            continue;
+        }
+        if (param.kind == cad::ParamKind::Bool) {
+            auto* check = new QCheckBox;
+            check->setChecked(static_cast<std::size_t>(k) < values.size() && values[static_cast<std::size_t>(k)] > 0.5);
+            row->add(check);
+            row->addStretch();
+            connect(check, &QCheckBox::toggled, this, [onEdit, k](bool on) { onEdit(k, on ? 1.0 : 0.0); });
+            continue;
+        }
         auto* field = new ui::NumberField(param.kind == cad::ParamKind::Int ? ui::NumberField::Kind::Int
                                                                             : ui::NumberField::Kind::Float);
         field->setRange(param.min, param.max);
         if (static_cast<std::size_t>(k) < values.size())
             field->setValue(values[static_cast<std::size_t>(k)]);
-        field->setToolTip(QStringLiteral("%1 (%2 sampai %3)")
-                              .arg(QString::fromStdString(param.label),
-                                   ui::NumberField::format(param.min, field->kind()),
-                                   ui::NumberField::format(param.max, field->kind())));
+        field->setToolTip(translate("card.param.range", {translateOr(scope_ + QStringLiteral(".param.") + idPrefix(param.id), QString::fromStdString(param.row)) + (multiple ? QStringLiteral(" ") + QString::fromStdString(param.label) : QString()),
+                                                           ui::NumberField::format(param.min, field->kind()),
+                                                           ui::NumberField::format(param.max, field->kind())}));
         row->add(field, 1);
         connect(field, &ui::NumberField::valueChanged, this, [onEdit, k](double v) { onEdit(k, v); });
     }

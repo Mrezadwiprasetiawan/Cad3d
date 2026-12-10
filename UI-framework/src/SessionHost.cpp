@@ -11,19 +11,55 @@ SessionHost::SessionHost(QWidget* parent)
     stack_->setContentsMargins(0, 0, 0, 0);
 }
 
-void SessionHost::enqueue(Session* session) {
+void SessionHost::attach(Session* session) {
     session->setParent(this);
-    pending_.push_back(session);
     connect(session, &Session::finished, this,
             [this, session] {
                 if (session == current_)
                     advance();
             },
             Qt::QueuedConnection);
+    connect(session, &Session::pushRequested, this,
+            [this, session](Session* pushed) {
+                if (session == current_)
+                    push(pushed);
+                else
+                    delete pushed;
+            },
+            Qt::QueuedConnection);
+}
+
+void SessionHost::enqueue(Session* session) {
+    attach(session);
+    pending_.push_back(session);
+}
+
+void SessionHost::push(Session* session) {
+    if (!current_) {
+        delete session;
+        return;
+    }
+    attach(session);
+    Session* old = current_;
+    old->leave();
+    suspended_.push_back(old);
+    current_ = session;
+    enterSession(session);
+    emit sessionChanged(session);
+}
+
+void SessionHost::enterSession(Session* session) {
+    if (stack_->indexOf(session->view()) < 0)
+        stack_->addWidget(session->view());
+    stack_->setCurrentWidget(session->view());
+    session->enter();
 }
 
 void SessionHost::closeEvent(QCloseEvent* event) {
-    if (current_ && !current_->canClose()) {
+    bool allowed = !current_ || current_->canClose();
+    for (auto it = suspended_.rbegin(); allowed && it != suspended_.rend(); ++it)
+        allowed = (*it)->canClose();
+    if (!allowed) {
         event->ignore();
         return;
     }
@@ -47,6 +83,15 @@ void SessionHost::advance() {
         old->deleteLater();
     }
 
+    if (!suspended_.empty()) {
+        Session* resumed = suspended_.back();
+        suspended_.pop_back();
+        current_ = resumed;
+        enterSession(resumed);
+        emit sessionChanged(resumed);
+        return;
+    }
+
     if (pending_.empty()) {
         emit sessionChanged(nullptr);
         emit allFinished();
@@ -56,9 +101,7 @@ void SessionHost::advance() {
     Session* next = pending_.front();
     pending_.pop_front();
     current_ = next;
-    stack_->addWidget(next->view());
-    stack_->setCurrentWidget(next->view());
-    next->enter();
+    enterSession(next);
     emit sessionChanged(next);
 }
 

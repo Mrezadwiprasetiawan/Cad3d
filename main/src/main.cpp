@@ -1,10 +1,13 @@
 #include <app/DebugBar.h>
 #include <app/GeometryView.h>
+#include <app/Language.h>
 #include <app/ProjectController.h>
 #include <app/LoadingSession.h>
+#include <app/SettingsSession.h>
 #include <app/MainSession.h>
 #include <app/Viewport.h>
 
+#include <ui/ChoiceField.h>
 #include <ui/SessionHost.h>
 #include <ui/TabMenuBar.h>
 #include <ui/Theme.h>
@@ -94,7 +97,100 @@ void captureScreens(ui::SessionHost& host, app::MainSession* session, const QStr
         }
     });
     QTimer::singleShot(6900, &host, [save] { save(QStringLiteral("main-import.png")); });
-    QTimer::singleShot(7000, &host, [] { QCoreApplication::exit(0); });
+    QTimer::singleShot(7000, &host, [session] {
+        session->viewport()->camera().orbit(60.0f, 0.0f);
+        cad::Document doc;
+        cad::Block cube = cad::makeBlock("cube");
+        cad::setParam(cube, "pos.x", -8);
+        cad::Modifier smooth = cad::makeModifier("subdivision");
+        smooth.values = {2, 0, 0, 0};
+        cube.modifiers.push_back(smooth);
+        doc.blocks.push_back(cube);
+        cad::Block plain = cad::makeBlock("cube");
+        cad::setParam(plain, "pos.x", 8);
+        doc.blocks.push_back(plain);
+        session->geometryView()->setDocument(doc);
+    });
+    QTimer::singleShot(7700, &host, [save] { save(QStringLiteral("main-subdivision.png")); });
+    QTimer::singleShot(7900, &host, [session] {
+        session->viewport()->camera().orbit(-40.0f, 0.0f);
+        cad::Document doc;
+        cad::Block cube = cad::makeBlock("cube");
+        cad::Modifier extrude = cad::makeModifier("extrude");
+        extrude.selection = {cad::SelectionKind::Face, {1, 3}};
+        extrude.values = {6};
+        cube.modifiers.push_back(extrude);
+        cad::Modifier move = cad::makeModifier("move");
+        move.selection = {cad::SelectionKind::Vertex, {6, 7}};
+        move.values = {4, 0, 0};
+        cube.modifiers.push_back(move);
+        doc.blocks.push_back(cube);
+        session->geometryView()->setDocument(doc);
+    });
+    QTimer::singleShot(8800, &host, [save] { save(QStringLiteral("main-selection.png")); });
+    QTimer::singleShot(9000, &host, [session] {
+        cad::Document doc;
+        cad::Block cube = cad::makeBlock("cube");
+        cad::Modifier first = cad::makeModifier("mirror");
+        first.values = {1, 0, 0, 8, 0, 0};
+        cad::Modifier second = cad::makeModifier("mirror");
+        second.values = {0, 1, 0, 0, 8, 0};
+        cube.modifiers = {first, second};
+        doc.blocks.push_back(cube);
+        session->geometryView()->setDocument(doc);
+        session->viewport()->camera().orbit(25.0f, 20.0f);
+    });
+    QTimer::singleShot(9800, &host, [save] { save(QStringLiteral("main-two-modifiers.png")); });
+    QTimer::singleShot(10000, &host, [session] {
+        cad::Document doc;
+        cad::Block cube = cad::makeBlock("cube");
+        cad::Modifier mirror = cad::makeModifier("mirror");
+        mirror.values = {1, 0, 0, 8, 0, 0};
+        cube.modifiers.push_back(mirror);
+        cube.modifiers.push_back(cad::makeModifier("subdivision"));
+        doc.blocks.push_back(cube);
+        cad::Block sphere = cad::makeBlock("sphere");
+        cad::setParam(sphere, "pos.y", 20);
+        sphere.modifiers.push_back(cad::makeModifier("mirror"));
+        sphere.modifiers.push_back(cad::makeModifier("subdivision"));
+        doc.blocks.push_back(sphere);
+        session->geometryView()->setDocument(doc);
+    });
+    QTimer::singleShot(10800, &host, [save] { save(QStringLiteral("main-mirror-subdivision.png")); });
+    QTimer::singleShot(10900, &host, [session] {
+        cad::Document doc;
+        cad::Block cube = cad::makeBlock("cube");
+        cube.name = "Bentuk";
+        cad::Modifier extrude = cad::makeModifier("extrude");
+        extrude.selection = {cad::SelectionKind::Face, {1}};
+        extrude.values = {6};
+        cube.modifiers.push_back(extrude);
+        doc.blocks.push_back(cube);
+        session->geometryView()->setDocument(doc);
+    });
+    QTimer::singleShot(11500, &host, [session] { Q_EMIT session->geometryView()->bakeRequested(0); });
+    QTimer::singleShot(11700, &host, [session] {
+        session->geometryView()->addBlock(QStringLiteral("lib:0"));
+        cad::Block* copy = session->geometryView()->blockAt({1});
+        if (copy)
+            cad::setParam(*copy, "pos.x", 25);
+        session->geometryView()->setDocument(session->geometryView()->document());
+        session->tabs()->openMenu(session->geometryTab());
+    });
+    QTimer::singleShot(12400, &host, [save] { save(QStringLiteral("main-library.png")); });
+    QTimer::singleShot(12500, &host, [session] { Q_EMIT session->tabs()->tabTriggered(session->settingsTab()); });
+    QTimer::singleShot(13100, &host, [save] { save(QStringLiteral("main-settings.png")); });
+    QTimer::singleShot(13200, &host, [&host] {
+        if (auto* settings = qobject_cast<app::SettingsSession*>(host.current()))
+            settings->languageChoice()->indexChanged(0);
+    });
+    QTimer::singleShot(14000, &host, [save] { save(QStringLiteral("main-english.png")); });
+    QTimer::singleShot(14100, &host, [&host] {
+        if (auto* settings = qobject_cast<app::SettingsSession*>(host.current()))
+            settings->goBack();
+    });
+    QTimer::singleShot(15600, &host, [save] { save(QStringLiteral("main-back.png")); });
+    QTimer::singleShot(15700, &host, [] { QCoreApplication::exit(0); });
 }
 
 }  // namespace
@@ -114,7 +210,8 @@ int main(int argc, char** argv) {
     ui::SessionHost host;
     host.setWindowTitle(QStringLiteral("Cad3D"));
     host.resize(1100, 700);
-    host.emplace<app::LoadingSession>();
+    const bool grabbing = app.arguments().contains(QStringLiteral("--grab"));
+    host.emplace<app::LoadingSession>(grabbing ? 1000 : 400);
     auto* mainSession = host.emplace<app::MainSession>();
     host.show();
     host.start();

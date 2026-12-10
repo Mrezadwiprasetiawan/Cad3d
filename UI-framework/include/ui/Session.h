@@ -21,12 +21,14 @@ public:
 
 signals:
     void finished();
+    void pushRequested(ui::Session* session);
 
 protected:
     virtual void onEnter() {}
     virtual void onLeave() {}
 
     void finish();
+    void push(Session* session);
 
 private:
     friend class SessionHost;

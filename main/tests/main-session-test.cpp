@@ -1,3 +1,4 @@
+#include <app/Language.h>
 #include <app/GeometryView.h>
 #include <app/MainSession.h>
 #include <app/ProjectController.h>
@@ -30,6 +31,7 @@ using Decision = app::MainSession::Decision;
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    app::Language::instance().install(app::Language::prepare(app::Language::directory(), QStringLiteral("id")));
     QTemporaryDir dir;
     CHECK(dir.isValid());
 
@@ -112,7 +114,7 @@ int main(int argc, char** argv) {
     CHECK(project->isDirty());
 
     QFile bad(dir.filePath("rusak.cad3d"));
-    bad.open(QIODevice::WriteOnly);
+    CHECK(bad.open(QIODevice::WriteOnly));
     bad.write("bukan proyek");
     bad.close();
     nextDecision = Decision::Discard;

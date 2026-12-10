@@ -19,6 +19,7 @@ struct ObjImport {
 
 bool parseObj(std::string_view text, ObjImport& out, std::string& error);
 
-void writeObj(const Scene& scene, std::string& obj, std::string& mtl, const std::string& mtlName);
+void writeObj(const Scene& scene, std::string& obj, std::string& mtl, const std::string& mtlName,
+              bool keepPolygons = true);
 
 }  // namespace cad

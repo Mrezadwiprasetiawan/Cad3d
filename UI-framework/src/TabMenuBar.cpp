@@ -87,11 +87,25 @@ int TabMenuBar::addTab(const QString& label) {
     layout_->insertWidget(index, button);
     buttons_.append(button);
     groups_.append(QList<Group>());
+    actionTabs_.append(false);
     return index;
 }
 
+int TabMenuBar::addActionTab(const QString& label) {
+    const int index = addTab(label);
+    actionTabs_[index] = true;
+    buttons_[index]->setCheckable(false);
+    buttons_[index]->setText(label);
+    return index;
+}
+
+void TabMenuBar::setTabLabel(int tab, const QString& label) {
+    if (tab >= 0 && tab < buttons_.size())
+        buttons_[tab]->setText(actionTabs_[tab] ? label : label + QStringLiteral(" ▾"));
+}
+
 void TabMenuBar::setGroups(int tab, const QList<Group>& groups) {
-    if (tab < 0 || tab >= groups_.size())
+    if (tab < 0 || tab >= groups_.size() || actionTabs_[tab])
         return;
     groups_[tab] = groups;
     if (isOpen() && openTab_ == tab)
@@ -103,7 +117,7 @@ QToolButton* TabMenuBar::tabButton(int tab) const {
 }
 
 void TabMenuBar::openMenu(int tab) {
-    if (tab >= 0 && tab < buttons_.size())
+    if (tab >= 0 && tab < buttons_.size() && !actionTabs_[tab])
         open(tab, true);
 }
 
@@ -212,6 +226,11 @@ void TabMenuBar::placePanel(int tab) {
 }
 
 void TabMenuBar::onTabClicked(int tab) {
+    if (actionTabs_[tab]) {
+        closeMenu();
+        emit tabTriggered(tab);
+        return;
+    }
     if (isOpen() && openTab_ == tab) {
         if (pinned_)
             closeMenu();
@@ -254,7 +273,9 @@ bool TabMenuBar::eventFilter(QObject* watched, QEvent* event) {
     switch (event->type()) {
     case QEvent::Enter: {
         const int tab = tabOf(watched);
-        if (tab >= 0) {
+        if (tab >= 0 && actionTabs_[tab]) {
+            scheduleClose();
+        } else if (tab >= 0) {
             closeTimer_->stop();
             if (!isOpen() || openTab_ != tab)
                 open(tab, isOpen() && pinned_);

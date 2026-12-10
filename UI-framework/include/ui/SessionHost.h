@@ -3,6 +3,7 @@
 #include <QWidget>
 
 #include <deque>
+#include <vector>
 #include <type_traits>
 #include <utility>
 
@@ -28,6 +29,7 @@ public:
     }
 
     void enqueue(Session* session);
+    void push(Session* session);
     void start();
 
     Session* current() const { return current_; }
@@ -41,9 +43,12 @@ protected:
 
 private:
     void advance();
+    void attach(Session* session);
+    void enterSession(Session* session);
 
     QStackedLayout* stack_;
     std::deque<Session*> pending_;
+    std::vector<Session*> suspended_;
     Session* current_ = nullptr;
     bool started_ = false;
 };

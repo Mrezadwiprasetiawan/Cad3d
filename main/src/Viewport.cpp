@@ -1,5 +1,7 @@
 #include <app/Viewport.h>
 
+#include <app/Language.h>
+
 #include <ui/Theme.h>
 
 #include <QMouseEvent>
@@ -425,6 +427,7 @@ void Viewport::paintGL() {
 
     const QMatrix4x4 view = camera_.view();
     const QMatrix4x4 projection = camera_.projection(aspect());
+    viewProjection_ = projection * view;
 
     meshProgram_.bind();
     meshProgram_.setUniformValue("view", view);
@@ -480,7 +483,48 @@ void Viewport::setOptions(const ViewportOptions& options) {
     update();
 }
 
+void Viewport::drawSelections(QPainter& painter) {
+    const QColor color = ui::Theme::current().selection;
+    QColor fill = color;
+    fill.setAlphaF(0.45);
+
+    auto project = [this](const QMatrix4x4& model, const std::vector<float>& p, std::size_t i, QPointF& out) {
+        const QVector4D clip = viewProjection_ * model * QVector4D(p[i], p[i + 1], p[i + 2], 1.0f);
+        if (clip.w() <= 1e-6f)
+            return false;
+        out = QPointF((clip.x() / clip.w() * 0.5 + 0.5) * width(), (1.0 - (clip.y() / clip.w() * 0.5 + 0.5)) * height());
+        return true;
+    };
+
+    for (const cad::Part& part : scene_.parts) {
+        const QMatrix4x4 model = columnMajor(part.transform);
+        for (const cad::Highlight& h : part.highlights) {
+            const std::vector<float>& p = h.positions;
+            QPointF a, b, c;
+            if (h.kind == cad::SelectionKind::Face) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(fill);
+                for (std::size_t i = 0; i + 8 < p.size(); i += 9)
+                    if (project(model, p, i, a) && project(model, p, i + 3, b) && project(model, p, i + 6, c)) {
+                        const QPointF triangle[3] = {a, b, c};
+                        painter.drawPolygon(triangle, 3);
+                    }
+            } else if (h.kind == cad::SelectionKind::Edge) {
+                painter.setPen(QPen(color, 3.0, Qt::SolidLine, Qt::RoundCap));
+                if (p.size() >= 6 && project(model, p, 0, a) && project(model, p, 3, b))
+                    painter.drawLine(a, b);
+            } else {
+                painter.setPen(QPen(Qt::white, 1.5));
+                painter.setBrush(color);
+                if (p.size() >= 3 && project(model, p, 0, a))
+                    painter.drawEllipse(a, 6.0, 6.0);
+            }
+        }
+    }
+}
+
 void Viewport::paintOverlay(QPainter& painter) {
+    drawSelections(painter);
     if (options_.axisIndicator)
         drawAxisIndicator(painter);
     if (options_.cameraScale)
@@ -554,8 +598,7 @@ void Viewport::drawCameraScale(QPainter& painter) {
     painter.drawText(QPointF(x, y - 9), QString::number(length, 'g', 6));
     painter.setPen(theme.textMuted);
     painter.drawText(QPointF(x, y + 20),
-                     QStringLiteral("jarak %1 | grid %2")
-                         .arg(QString::number(camera_.distance(), 'g', 5), QString::number(gridStepFor(camera_.distance()), 'g', 5)));
+                     translate("viewport.distance", {QString::number(camera_.distance(), 'g', 5), QString::number(gridStepFor(camera_.distance()), 'g', 5)}));
 }
 
 void Viewport::mousePressEvent(QMouseEvent* event) {

@@ -1,8 +1,10 @@
 #include <app/MainSession.h>
 
 #include <app/DebugBar.h>
+#include <app/Language.h>
 #include <app/Evaluator.h>
 #include <app/ProjectController.h>
+#include <app/SettingsSession.h>
 #include <app/GeometryView.h>
 #include <app/Viewport.h>
 
@@ -10,6 +12,7 @@
 #include <ui/View.h>
 
 #include <cad/blocks.h>
+#include <cad/mesh_ops.h>
 
 #include <QDir>
 #include <QFileDialog>
@@ -28,21 +31,9 @@ MainSession::MainSession(QObject* parent)
     view()->setSpacing(0);
 
     tabs_ = new ui::TabMenuBar;
-    fileTab_ = tabs_->addTab(QStringLiteral("File"));
-    geometryTab_ = tabs_->addTab(QStringLiteral("Geometri"));
-    tabs_->setGroups(fileTab_,
-                     {{QStringLiteral("Proyek"),
-                       {{QStringLiteral("new"), QStringLiteral("Baru (Ctrl+N)")},
-                        {QStringLiteral("open"), QStringLiteral("Buka... (Ctrl+O)")},
-                        {QStringLiteral("save"), QStringLiteral("Simpan (Ctrl+S)")},
-                        {QStringLiteral("saveAs"), QStringLiteral("Simpan sebagai... (Ctrl+Shift+S)")}},
-                       {}, 1},
-                      {QStringLiteral("Impor dan ekspor"),
-                       {{QStringLiteral("importObj"), QStringLiteral("Impor OBJ...")},
-                        {QStringLiteral("exportObj"), QStringLiteral("Ekspor OBJ...")}},
-                       {}, 1},
-                      {QStringLiteral("Aplikasi"), {{QStringLiteral("quit"), QStringLiteral("Keluar (Ctrl+Q)")}}, {}, 1}});
-    tabs_->setGroups(geometryTab_, GeometryView::menuGroups());
+    fileTab_ = tabs_->addTab(QString());
+    geometryTab_ = tabs_->addTab(QString());
+    settingsTab_ = tabs_->addActionTab(QString());
     view()->add(tabs_);
 
     auto* content = new ui::View(ui::View::Orientation::Horizontal);
@@ -83,9 +74,44 @@ MainSession::MainSession(QObject* parent)
     shortcut(QKeySequence::Save, QStringLiteral("save"));
     shortcut(QKeySequence::SaveAs, QStringLiteral("saveAs"));
     shortcut(QKeySequence::Quit, QStringLiteral("quit"));
+    connect(geometry_, &GeometryView::libraryChanged, this,
+            [this] { tabs_->setGroups(geometryTab_, GeometryView::menuGroups(geometry_->library())); });
+    connect(geometry_, &GeometryView::bakeRequested, this, &MainSession::bakeBlock);
     connect(geometry_, &GeometryView::changed, this,
             [this] { evaluator_->request(geometry_->document()); });
     connect(evaluator_, &Evaluator::evaluated, this, &MainSession::showResult);
+
+    connect(&Language::instance(), &Language::changed, this, &MainSession::retranslate);
+    connect(tabs_, &ui::TabMenuBar::tabTriggered, this, [this](int tab) {
+        if (tab == settingsTab_)
+            push(new SettingsSession);
+    });
+    retranslate();
+}
+
+void MainSession::retranslate() {
+    tabs_->setTabLabel(fileTab_, translate("tab.file"));
+    tabs_->setTabLabel(geometryTab_, translate("tab.geometry"));
+    tabs_->setTabLabel(settingsTab_, translate("tab.settings"));
+    tabs_->setGroups(fileTab_,
+                     {{translate("menu.project"),
+                       {{QStringLiteral("new"), translate("menu.project.new")},
+                        {QStringLiteral("open"), translate("menu.project.open")},
+                        {QStringLiteral("save"), translate("menu.project.save")},
+                        {QStringLiteral("saveAs"), translate("menu.project.saveAs")}},
+                       {}, 1},
+                      {translate("menu.transfer"),
+                       {{QStringLiteral("importObj"), translate("menu.transfer.importObj")},
+                        {QStringLiteral("exportObj"), translate("menu.transfer.exportObj")}},
+                       {}, 1},
+                      {translate("menu.app"), {{QStringLiteral("quit"), translate("menu.app.quit")}}, {}, 1}});
+    tabs_->setGroups(geometryTab_, GeometryView::menuGroups(geometry_->library()));
+
+    updateTitle();
+}
+
+void MainSession::onLeave() {
+    tabs_->closeMenu();
 }
 
 void MainSession::onEnter() {
@@ -93,15 +119,33 @@ void MainSession::onEnter() {
     evaluator_->requestNow(geometry_->document());
 }
 
+void MainSession::bakeBlock(int block) {
+    const cad::EvalResult fresh = cad::build(geometry_->document());
+    for (const cad::Part& part : fresh.scene.parts) {
+        if (part.block != block)
+            continue;
+        if (part.mesh.empty()) {
+            report(translate("status.bake.noMesh"), true);
+            return;
+        }
+        geometry_->addToLibrary(QString::fromStdString(part.name),
+                                std::make_shared<const cad::Mesh>(cad::bakeTransform(part.mesh, part.transform)));
+        report(translate("status.bake.saved", {QString::fromStdString(geometry_->library().back().name)}), false);
+        return;
+    }
+    report(translate("status.bake.noResult"), true);
+}
+
 void MainSession::showResult() {
     const cad::EvalResult& result = evaluator_->result();
     if (result.ok())
         viewport_->setScene(result.scene);
+    geometry_->setSelectionInfos(result.selections);
 
     QStringList errorLines;
     QStringList warningLines;
     for (const cad::Diagnostic& d : result.diagnostics) {
-        const QString where = d.block >= 0 ? QStringLiteral("Block %1: ").arg(d.block + 1) : QString();
+        const QString where = d.block >= 0 ? translate("status.block", {QString::number(d.block + 1)}) : QString();
         const QString line = where + QString::fromStdString(d.message);
         (d.severity == cad::Severity::Error ? errorLines : warningLines) << line;
     }
@@ -110,7 +154,7 @@ void MainSession::showResult() {
         const int extra = static_cast<int>(lines.size()) - 3;
         lines = lines.mid(0, 3);
         if (extra > 0)
-            lines << QStringLiteral("(+%1 lain)").arg(extra);
+            lines << translate("status.more", {QString::number(extra)});
         return lines.join(QLatin1Char('\n'));
     };
 
@@ -118,7 +162,7 @@ void MainSession::showResult() {
         geometry_->setStatus(firstThree(errorLines), true);
         return;
     }
-    QString text = QStringLiteral("OK: %1 bagian").arg(result.scene.parts.size());
+    QString text = translate("status.ok", {QString::number(result.scene.parts.size())});
     if (!warningLines.isEmpty())
         text += QLatin1Char('\n') + firstThree(warningLines);
     geometry_->setStatus(text, false);
@@ -142,17 +186,17 @@ QString MainSession::choose(FileChoice choice, const QString& suggestion) {
         return chooser_(choice, suggestion);
     switch (choice) {
     case FileChoice::Open:
-        return QFileDialog::getOpenFileName(view(), QStringLiteral("Buka proyek"), suggestion,
-                                            QStringLiteral("Proyek CAD3D (*.cad3d);;Semua berkas (*)"));
+        return QFileDialog::getOpenFileName(view(), translate("dialog.open.title"), suggestion,
+                                            translate("dialog.open.filter"));
     case FileChoice::Save:
-        return QFileDialog::getSaveFileName(view(), QStringLiteral("Simpan proyek"), suggestion,
-                                            QStringLiteral("Proyek CAD3D (*.cad3d)"));
+        return QFileDialog::getSaveFileName(view(), translate("dialog.save.title"), suggestion,
+                                            translate("dialog.save.filter"));
     case FileChoice::ImportObj:
-        return QFileDialog::getOpenFileName(view(), QStringLiteral("Impor OBJ"), suggestion,
-                                            QStringLiteral("Wavefront OBJ (*.obj);;Semua berkas (*)"));
+        return QFileDialog::getOpenFileName(view(), translate("dialog.import.title"), suggestion,
+                                            translate("dialog.import.filter"));
     case FileChoice::ExportObj:
-        return QFileDialog::getSaveFileName(view(), QStringLiteral("Ekspor OBJ"), suggestion,
-                                            QStringLiteral("Wavefront OBJ (*.obj)"));
+        return QFileDialog::getSaveFileName(view(), translate("dialog.export.title"), suggestion,
+                                            translate("dialog.export.filter"));
     }
     return {};
 }
@@ -161,11 +205,11 @@ MainSession::Decision MainSession::confirm(const QString& name) {
     if (confirmer_)
         return confirmer_(name);
     QMessageBox box(QMessageBox::Question, QStringLiteral("CAD3D"),
-                    QStringLiteral("Simpan perubahan pada \"%1\"?").arg(name), QMessageBox::NoButton,
+                    translate("dialog.confirm.text", {name}), QMessageBox::NoButton,
                     view()->window());
-    QPushButton* save = box.addButton(QStringLiteral("Simpan"), QMessageBox::AcceptRole);
-    QPushButton* discard = box.addButton(QStringLiteral("Buang"), QMessageBox::DestructiveRole);
-    box.addButton(QStringLiteral("Batal"), QMessageBox::RejectRole);
+    QPushButton* save = box.addButton(translate("dialog.confirm.save"), QMessageBox::AcceptRole);
+    QPushButton* discard = box.addButton(translate("dialog.confirm.discard"), QMessageBox::DestructiveRole);
+    box.addButton(translate("dialog.confirm.cancel"), QMessageBox::RejectRole);
     box.setDefaultButton(save);
     box.exec();
     if (box.clickedButton() == save)
@@ -198,10 +242,10 @@ bool MainSession::saveCurrent() {
         return saveAsFlow();
     QString error;
     if (!project_->save(&error)) {
-        report(QStringLiteral("Gagal menyimpan: %1").arg(error), true);
+        report(translate("status.saveFailed", {error}), true);
         return false;
     }
-    report(QStringLiteral("Tersimpan: %1").arg(project_->path()), false);
+    report(translate("status.saved", {project_->path()}), false);
     return true;
 }
 
@@ -217,10 +261,10 @@ bool MainSession::saveAsFlow() {
 
     QString error;
     if (!project_->saveAs(path, &error)) {
-        report(QStringLiteral("Gagal menyimpan: %1").arg(error), true);
+        report(translate("status.saveFailed", {error}), true);
         return false;
     }
-    report(QStringLiteral("Tersimpan: %1").arg(path), false);
+    report(translate("status.saved", {path}), false);
     return true;
 }
 
@@ -230,7 +274,7 @@ void MainSession::fileAction(const QString& id) {
         if (!confirmDiscard())
             return;
         project_->newProject();
-        report(QStringLiteral("Proyek baru"), false);
+        report(translate("status.newProject"), false);
     } else if (id == QStringLiteral("open")) {
         if (!confirmDiscard())
             return;
@@ -239,9 +283,9 @@ void MainSession::fileAction(const QString& id) {
             return;
         lastDir_ = QFileInfo(path).absolutePath();
         if (!project_->open(path, &error))
-            report(QStringLiteral("Gagal membuka: %1").arg(error), true);
+            report(translate("status.openFailed", {error}), true);
         else
-            report(QStringLiteral("Dibuka: %1").arg(path), false);
+            report(translate("status.opened", {path}), false);
     } else if (id == QStringLiteral("save")) {
         saveCurrent();
     } else if (id == QStringLiteral("saveAs")) {
@@ -253,9 +297,9 @@ void MainSession::fileAction(const QString& id) {
         lastDir_ = QFileInfo(path).absolutePath();
         int count = 0;
         if (!project_->importObj(path, &error, &count))
-            report(QStringLiteral("Gagal impor: %1").arg(error), true);
+            report(translate("status.importFailed", {error}), true);
         else
-            report(QStringLiteral("Impor: %1 objek dari %2").arg(count).arg(QFileInfo(path).fileName()), false);
+            report(translate("status.imported", {QString::number(count), QFileInfo(path).fileName()}), false);
     } else if (id == QStringLiteral("exportObj")) {
         const QString base = project_->hasPath() ? QFileInfo(project_->path()).completeBaseName() : QStringLiteral("model");
         QString path = choose(FileChoice::ExportObj, QDir(lastDir_).filePath(base + QStringLiteral(".obj")));
@@ -265,9 +309,9 @@ void MainSession::fileAction(const QString& id) {
             path += QStringLiteral(".obj");
         lastDir_ = QFileInfo(path).absolutePath();
         if (!project_->exportObj(path, &error))
-            report(QStringLiteral("Gagal ekspor: %1").arg(error), true);
+            report(translate("status.exportFailed", {error}), true);
         else
-            report(QStringLiteral("Diekspor: %1").arg(path), false);
+            report(translate("status.exported", {path}), false);
     } else if (id == QStringLiteral("quit")) {
         view()->window()->close();
     }

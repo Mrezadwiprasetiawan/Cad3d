@@ -1,3 +1,5 @@
+#include <cad/mesh_ops.h>
+#include <app/Language.h>
 #include <app/GeometryView.h>
 #include <app/ProjectController.h>
 #include <app/ProjectFile.h>
@@ -30,22 +32,27 @@ cad::Document sample() {
     cad::setParam(cube, "pos.x", 1.0 / 3.0);
     cube.collapsed = true;
     cube.modifiers.push_back(cad::makeModifier("mirror"));
+    cad::Modifier extrude = cad::makeModifier("extrude");
+    extrude.selection = {cad::SelectionKind::Face, {4, 2}};
+    cube.modifiers.push_back(extrude);
     cad::Block child = cad::makeBlock("sphere");
     cube.children.push_back(child);
     doc.blocks.push_back(cube);
 
     cad::Block imported = cad::makeBlock("mesh");
     auto mesh = std::make_shared<cad::Mesh>();
-    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0.5f};
-    mesh->indices = {0, 1, 2};
+    mesh->positions = {0, 0, 0, 1, 0, 0, 1, 1, 0.5f, 0, 1, 0};
+    cad::addFace(*mesh, {0, 1, 2, 3});
+    cad::triangulate(*mesh);
     imported.mesh = mesh;
     doc.blocks.push_back(imported);
+    doc.library.push_back({"Salinan \u00FC", mesh});
     return doc;
 }
 
 void write(const QString& path, const QByteArray& data) {
     QFile file(path);
-    file.open(QIODevice::WriteOnly);
+    CHECK(file.open(QIODevice::WriteOnly));
     file.write(data);
 }
 
@@ -60,14 +67,21 @@ void testFormat() {
     CHECK(back.blocks[0].name == doc.blocks[0].name);
     CHECK(back.blocks[0].values == doc.blocks[0].values);
     CHECK(back.blocks[0].collapsed);
-    CHECK(back.blocks[0].modifiers.size() == 1);
+    CHECK(back.blocks[0].modifiers.size() == 2);
+    CHECK(back.blocks[0].modifiers[1].selection.kind == cad::SelectionKind::Face &&
+          back.blocks[0].modifiers[1].selection.indices == (std::vector<int>{4, 2}));
     CHECK(back.blocks[0].modifiers[0].values == doc.blocks[0].modifiers[0].values);
+    CHECK(back.library.size() == 1 && back.library[0].name == doc.library[0].name && back.library[0].mesh &&
+          back.library[0].mesh->positions == doc.library[0].mesh->positions &&
+          back.library[0].mesh->faceSizes == doc.library[0].mesh->faceSizes);
     CHECK(back.blocks[0].children.size() == 1);
     CHECK(back.blocks[0].children[0].type == "sphere");
     CHECK(!back.blocks[0].mesh);
     CHECK(back.blocks[1].mesh);
     CHECK(back.blocks[1].mesh->positions == doc.blocks[1].mesh->positions);
     CHECK(back.blocks[1].mesh->indices == doc.blocks[1].mesh->indices);
+    CHECK(back.blocks[1].mesh->faceSizes == doc.blocks[1].mesh->faceSizes);
+    CHECK(back.blocks[1].mesh->faceIndices == doc.blocks[1].mesh->faceIndices);
     CHECK(app::serializeProject(back) == data);
 
     CHECK(!app::parseProject("bukan json", back, &error));
@@ -144,7 +158,7 @@ void testController() {
     CHECK(QFile::exists(objPath));
     CHECK(QFile::exists(dir.filePath("keluar.mtl")));
     QFile objFile(objPath);
-    objFile.open(QIODevice::ReadOnly);
+    CHECK(objFile.open(QIODevice::ReadOnly));
     const QByteArray objData = objFile.readAll();
     CHECK(objData.contains("mtllib keluar.mtl"));
     CHECK(objData.contains("o Kubus"));
@@ -197,6 +211,7 @@ void testController() {
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    app::Language::instance().install(app::Language::prepare(app::Language::directory(), QStringLiteral("id")));
     testFormat();
     testController();
     if (failures == 0)

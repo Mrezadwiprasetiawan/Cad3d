@@ -1,5 +1,8 @@
 #include <app/ProjectFile.h>
 
+#include <cad/blocks.h>
+#include <cad/mesh_ops.h>
+
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -53,6 +56,19 @@ bool valuesFromJson(const QJsonValue& value, std::vector<double>& out) {
     return true;
 }
 
+QJsonObject meshToJson(const cad::Mesh& source) {
+    QJsonObject mesh;
+    mesh.insert(QStringLiteral("positions"), encode(source.positions.data(), source.positions.size() * sizeof(float)));
+    mesh.insert(QStringLiteral("indices"), encode(source.indices.data(), source.indices.size() * sizeof(uint32_t)));
+    if (!source.faceSizes.empty()) {
+        mesh.insert(QStringLiteral("faceSizes"),
+                    encode(source.faceSizes.data(), source.faceSizes.size() * sizeof(uint32_t)));
+        mesh.insert(QStringLiteral("faceIndices"),
+                    encode(source.faceIndices.data(), source.faceIndices.size() * sizeof(uint32_t)));
+    }
+    return mesh;
+}
+
 QJsonObject blockToJson(const cad::Block& block) {
     QJsonObject object;
     object.insert(QStringLiteral("type"), QString::fromStdString(block.type));
@@ -67,19 +83,21 @@ QJsonObject blockToJson(const cad::Block& block) {
             QJsonObject m;
             m.insert(QStringLiteral("type"), QString::fromStdString(modifier.type));
             m.insert(QStringLiteral("values"), valuesToJson(modifier.values));
+            const cad::ModifierType* modifierType = cad::findModifierType(modifier.type);
+            if (modifierType && modifierType->usesSelection) {
+                m.insert(QStringLiteral("kind"), static_cast<int>(modifier.selection.kind));
+                QJsonArray elements;
+                for (const int element : modifier.selection.indices)
+                    elements.append(element);
+                m.insert(QStringLiteral("elements"), elements);
+            }
             modifiers.append(m);
         }
         object.insert(QStringLiteral("modifiers"), modifiers);
     }
 
-    if (block.mesh) {
-        QJsonObject mesh;
-        mesh.insert(QStringLiteral("positions"),
-                    encode(block.mesh->positions.data(), block.mesh->positions.size() * sizeof(float)));
-        mesh.insert(QStringLiteral("indices"),
-                    encode(block.mesh->indices.data(), block.mesh->indices.size() * sizeof(uint32_t)));
-        object.insert(QStringLiteral("mesh"), mesh);
-    }
+    if (block.mesh)
+        object.insert(QStringLiteral("mesh"), meshToJson(*block.mesh));
 
     if (!block.children.empty()) {
         QJsonArray children;
@@ -110,6 +128,30 @@ bool meshFromJson(const QJsonObject& object, cad::Mesh& mesh) {
     for (const uint32_t index : mesh.indices)
         if (index >= vertexCount)
             return false;
+
+    if (object.contains(QStringLiteral("faceSizes"))) {
+        QByteArray sizes, corners;
+        if (!decode(object.value(QStringLiteral("faceSizes")).toString(), sizes) ||
+            !decode(object.value(QStringLiteral("faceIndices")).toString(), corners) ||
+            sizes.size() % static_cast<qsizetype>(sizeof(uint32_t)) != 0 ||
+            corners.size() % static_cast<qsizetype>(sizeof(uint32_t)) != 0)
+            return false;
+        mesh.faceSizes.resize(static_cast<std::size_t>(sizes.size()) / sizeof(uint32_t));
+        mesh.faceIndices.resize(static_cast<std::size_t>(corners.size()) / sizeof(uint32_t));
+        if (!sizes.isEmpty())
+            std::memcpy(mesh.faceSizes.data(), sizes.constData(), static_cast<std::size_t>(sizes.size()));
+        if (!corners.isEmpty())
+            std::memcpy(mesh.faceIndices.data(), corners.constData(), static_cast<std::size_t>(corners.size()));
+        std::size_t total = 0;
+        for (const uint32_t n : mesh.faceSizes)
+            total += n;
+        if (total != mesh.faceIndices.size())
+            return false;
+        for (const uint32_t index : mesh.faceIndices)
+            if (index >= vertexCount)
+                return false;
+        cad::triangulate(mesh);
+    }
     return true;
 }
 
@@ -143,6 +185,20 @@ bool blockFromJson(const QJsonValue& value, int depth, cad::Block& block, QStrin
                 !valuesFromJson(item.toObject().value(QStringLiteral("values")), modifier.values))
                 return fail(QStringLiteral("modifier tidak valid"));
             modifier.type = item.toObject().value(QStringLiteral("type")).toString().toStdString();
+            if (const cad::ModifierType* modifierType = cad::findModifierType(modifier.type);
+                modifierType && modifierType->usesSelection) {
+                modifier.selection = cad::makeModifier(modifier.type).selection;
+                const QJsonObject m = item.toObject();
+                if (m.contains(QStringLiteral("kind"))) {
+                    const int kind = m.value(QStringLiteral("kind")).toInt(-1);
+                    if (kind < 0 || kind > 2 || !m.value(QStringLiteral("elements")).isArray())
+                        return fail(QStringLiteral("seleksi modifier tidak valid"));
+                    modifier.selection.kind = static_cast<cad::SelectionKind>(kind);
+                    modifier.selection.indices.clear();
+                    for (const QJsonValue element : m.value(QStringLiteral("elements")).toArray())
+                        modifier.selection.indices.push_back(element.toInt(0));
+                }
+            }
             block.modifiers.push_back(std::move(modifier));
         }
     }
@@ -179,6 +235,18 @@ QByteArray serializeProject(const cad::Document& document) {
     for (const cad::Block& block : document.blocks)
         blocks.append(blockToJson(block));
     root.insert(QStringLiteral("blocks"), blocks);
+    if (!document.library.empty()) {
+        QJsonArray library;
+        for (const cad::LibraryMesh& entry : document.library) {
+            if (!entry.mesh)
+                continue;
+            QJsonObject item;
+            item.insert(QStringLiteral("name"), QString::fromStdString(entry.name));
+            item.insert(QStringLiteral("mesh"), meshToJson(*entry.mesh));
+            library.append(item);
+        }
+        root.insert(QStringLiteral("library"), library);
+    }
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
 
@@ -207,6 +275,18 @@ bool parseProject(const QByteArray& data, cad::Document& document, QString* erro
         if (!blockFromJson(item, 0, block, error))
             return false;
         result.blocks.push_back(std::move(block));
+    }
+    if (root.contains(QStringLiteral("library"))) {
+        if (!root.value(QStringLiteral("library")).isArray())
+            return fail(QStringLiteral("pustaka mesh tidak valid"));
+        for (const QJsonValue item : root.value(QStringLiteral("library")).toArray()) {
+            const QJsonObject object = item.toObject();
+            auto mesh = std::make_shared<cad::Mesh>();
+            if (!item.isObject() || !object.value(QStringLiteral("mesh")).isObject() ||
+                !meshFromJson(object.value(QStringLiteral("mesh")).toObject(), *mesh))
+                return fail(QStringLiteral("mesh pustaka tidak valid"));
+            result.library.push_back({object.value(QStringLiteral("name")).toString().toStdString(), std::move(mesh)});
+        }
     }
     document = std::move(result);
     return true;

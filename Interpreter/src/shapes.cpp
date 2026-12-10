@@ -1,5 +1,7 @@
 #include "shapes.h"
 
+#include <cad/mesh_ops.h>
+
 #include <cmath>
 #include <numbers>
 
@@ -15,26 +17,25 @@ void addVertex(Mesh& m, double x, double y, double z) {
     m.positions.push_back(static_cast<float>(z));
 }
 
-void addTriangle(Mesh& m, uint32_t a, uint32_t b, uint32_t c) {
-    m.indices.push_back(a);
-    m.indices.push_back(b);
-    m.indices.push_back(c);
-}
-
 uint32_t u32(int v) {
     return static_cast<uint32_t>(v);
 }
 
+Mesh finish(Mesh m) {
+    triangulate(m);
+    return m;
+}
+
 Mesh disc(double radius, int n) {
     Mesh m;
-    addVertex(m, 0, 0, 0);
+    std::vector<uint32_t> face;
     for (int i = 0; i < n; ++i) {
         const double a = kTwoPi * i / n;
         addVertex(m, radius * std::cos(a), radius * std::sin(a), 0);
+        face.push_back(u32(i));
     }
-    for (int i = 0; i < n; ++i)
-        addTriangle(m, 0, u32(1 + i), u32(1 + (i + 1) % n));
-    return m;
+    addFace(m, face.data(), face.size());
+    return finish(std::move(m));
 }
 
 }  // namespace
@@ -44,8 +45,8 @@ Mesh triangleMesh(const ParamView& p) {
     addVertex(m, p.number("a.x"), p.number("a.y"), p.number("a.z"));
     addVertex(m, p.number("b.x"), p.number("b.y"), p.number("b.z"));
     addVertex(m, p.number("c.x"), p.number("c.y"), p.number("c.z"));
-    addTriangle(m, 0, 1, 2);
-    return m;
+    addFace(m, {0, 1, 2});
+    return finish(std::move(m));
 }
 
 std::string triangleWarning(const ParamView& p) {
@@ -71,9 +72,8 @@ Mesh rectangleMesh(const ParamView& p) {
     addVertex(m, hx, -hy, 0);
     addVertex(m, hx, hy, 0);
     addVertex(m, -hx, hy, 0);
-    addTriangle(m, 0, 1, 2);
-    addTriangle(m, 0, 2, 3);
-    return m;
+    addFace(m, {0, 1, 2, 3});
+    return finish(std::move(m));
 }
 
 Mesh polygonMesh(const ParamView& p) {
@@ -97,15 +97,13 @@ Mesh cubeMesh(const ParamView& p) {
     addVertex(m, hx, -hy, hz);
     addVertex(m, hx, hy, hz);
     addVertex(m, -hx, hy, hz);
-    m.indices = {
-        0, 3, 2,  0, 2, 1,
-        4, 5, 6,  4, 6, 7,
-        0, 1, 5,  0, 5, 4,
-        3, 7, 6,  3, 6, 2,
-        0, 4, 7,  0, 7, 3,
-        1, 2, 6,  1, 6, 5,
-    };
-    return m;
+    addFace(m, {0, 3, 2, 1});
+    addFace(m, {4, 5, 6, 7});
+    addFace(m, {0, 1, 5, 4});
+    addFace(m, {3, 7, 6, 2});
+    addFace(m, {0, 4, 7, 3});
+    addFace(m, {1, 2, 6, 5});
+    return finish(std::move(m));
 }
 
 Mesh sphereMesh(const ParamView& p) {
@@ -128,20 +126,19 @@ Mesh sphereMesh(const ParamView& p) {
 
     auto ring = [n](int j, int i) { return u32(2 + (j - 1) * n + i % n); };
     for (int i = 0; i < n; ++i)
-        addTriangle(m, 0, ring(1, i), ring(1, i + 1));
+        addFace(m, {0, ring(1, i), ring(1, i + 1)});
     for (int j = 1; j < rings - 1; ++j) {
         for (int i = 0; i < n; ++i) {
             const uint32_t a = ring(j, i);
             const uint32_t b = ring(j, i + 1);
             const uint32_t c = ring(j + 1, i + 1);
             const uint32_t d = ring(j + 1, i);
-            addTriangle(m, a, d, c);
-            addTriangle(m, a, c, b);
+            addFace(m, {a, d, c, b});
         }
     }
     for (int i = 0; i < n; ++i)
-        addTriangle(m, 1, ring(rings - 1, i + 1), ring(rings - 1, i));
-    return m;
+        addFace(m, {1, ring(rings - 1, i + 1), ring(rings - 1, i)});
+    return finish(std::move(m));
 }
 
 Mesh cylinderMesh(const ParamView& p) {
@@ -158,20 +155,19 @@ Mesh cylinderMesh(const ParamView& p) {
         const double a = kTwoPi * i / n;
         addVertex(m, r * std::cos(a), r * std::sin(a), -hh);
     }
-    const uint32_t topCenter = u32(2 * n);
-    const uint32_t bottomCenter = u32(2 * n + 1);
-    addVertex(m, 0, 0, hh);
-    addVertex(m, 0, 0, -hh);
 
+    std::vector<uint32_t> top, bottom;
+    for (int i = 0; i < n; ++i) {
+        top.push_back(u32(i));
+        bottom.push_back(u32(2 * n - 1 - i));
+    }
+    addFace(m, top.data(), top.size());
+    addFace(m, bottom.data(), bottom.size());
     for (int i = 0; i < n; ++i) {
         const int j = (i + 1) % n;
-        const uint32_t a = u32(i), b = u32(j), c = u32(n + j), d = u32(n + i);
-        addTriangle(m, a, d, c);
-        addTriangle(m, a, c, b);
-        addTriangle(m, topCenter, a, b);
-        addTriangle(m, bottomCenter, c, d);
+        addFace(m, {u32(i), u32(n + i), u32(n + j), u32(j)});
     }
-    return m;
+    return finish(std::move(m));
 }
 
 Mesh coneMesh(const ParamView& p) {
@@ -185,16 +181,15 @@ Mesh coneMesh(const ParamView& p) {
         addVertex(m, r * std::cos(a), r * std::sin(a), -hh);
     }
     const uint32_t apex = u32(n);
-    const uint32_t baseCenter = u32(n + 1);
     addVertex(m, 0, 0, hh);
-    addVertex(m, 0, 0, -hh);
 
-    for (int i = 0; i < n; ++i) {
-        const uint32_t a = u32(i), b = u32((i + 1) % n);
-        addTriangle(m, apex, a, b);
-        addTriangle(m, baseCenter, b, a);
-    }
-    return m;
+    std::vector<uint32_t> base;
+    for (int i = 0; i < n; ++i)
+        base.push_back(u32(n - 1 - i));
+    addFace(m, base.data(), base.size());
+    for (int i = 0; i < n; ++i)
+        addFace(m, {apex, u32(i), u32((i + 1) % n)});
+    return finish(std::move(m));
 }
 
 Mesh torusMesh(const ParamView& p) {
@@ -217,11 +212,10 @@ Mesh torusMesh(const ParamView& p) {
     for (int i = 0; i < nu; ++i) {
         for (int j = 0; j < nv; ++j) {
             const uint32_t p00 = at(i, j), p10 = at(i + 1, j), p11 = at(i + 1, j + 1), p01 = at(i, j + 1);
-            addTriangle(m, p00, p10, p11);
-            addTriangle(m, p00, p11, p01);
+            addFace(m, {p00, p10, p11, p01});
         }
     }
-    return m;
+    return finish(std::move(m));
 }
 
 std::string torusWarning(const ParamView& p) {

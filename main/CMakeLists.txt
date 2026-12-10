@@ -10,8 +10,10 @@ add_library(cad-app STATIC
     include/app/BlockCard.h
     include/app/Evaluator.h
     include/app/GeometryView.h
+    include/app/Language.h
     include/app/LoadingSession.h
     include/app/MainSession.h
+    include/app/SettingsSession.h
     include/app/Viewport.h
     src/Camera.cpp
     src/DebugBar.cpp
@@ -20,17 +22,21 @@ add_library(cad-app STATIC
     src/BlockCard.cpp
     src/Evaluator.cpp
     src/GeometryView.cpp
+    src/Language.cpp
     src/LoadingSession.cpp
     src/MainSession.cpp
+    src/SettingsSession.cpp
     src/Viewport.cpp
 )
 target_include_directories(cad-app PUBLIC include)
 target_link_libraries(cad-app
-    PUBLIC ui::framework cad::interpreter Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets
+    PUBLIC ui::framework cad::interpreter lang::library Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets
     PRIVATE cad-warnings)
 
 add_executable(cad3d src/main.cpp)
 target_link_libraries(cad3d PRIVATE cad-app cad-warnings)
+add_custom_command(TARGET cad3d POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${LANGUAGE_DATA_DIR} $<TARGET_FILE_DIR:cad3d>/lang)
 
 add_executable(test-ui test-ui.cpp)
 target_link_libraries(test-ui PRIVATE ui::framework cad-warnings)
@@ -56,6 +62,9 @@ target_link_libraries(main-session-test PRIVATE cad-app cad-warnings)
 add_executable(debug-bar-test tests/debug-bar-test.cpp)
 target_link_libraries(debug-bar-test PRIVATE cad-app cad-warnings)
 
+add_executable(language-app-test tests/language-app-test.cpp)
+target_link_libraries(language-app-test PRIVATE cad-app cad-warnings)
+
 add_test(NAME test-ui-grab
     COMMAND test-ui --grab ${CMAKE_CURRENT_BINARY_DIR}/shots)
 add_test(NAME camera-test COMMAND camera-test)
@@ -65,5 +74,6 @@ add_test(NAME geometry-view-test COMMAND geometry-view-test)
 add_test(NAME debug-bar-test COMMAND debug-bar-test)
 add_test(NAME project-test COMMAND project-test)
 add_test(NAME main-session-test COMMAND main-session-test)
-set_tests_properties(test-ui-grab camera-test session-test evaluator-test geometry-view-test debug-bar-test project-test main-session-test PROPERTIES
-    ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+add_test(NAME language-app-test COMMAND language-app-test)
+set_tests_properties(test-ui-grab camera-test session-test evaluator-test geometry-view-test debug-bar-test project-test main-session-test language-app-test PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;CAD3D_LANG_DIR=${LANGUAGE_DATA_DIR};XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/testconfig")

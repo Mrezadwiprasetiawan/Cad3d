@@ -1,4 +1,5 @@
 #include <cad/blocks.h>
+#include <cad/mesh_ops.h>
 #include <cad/obj.h>
 
 #include <atomic>
@@ -204,7 +205,7 @@ void testFlatShapes() {
 
     cad::Document hex = single("polygon");
     cad::setParam(hex.blocks[0], "sides", 5);
-    CHECK(onlyPart(cad::build(hex)).mesh.indices.size() == 15);
+    CHECK(onlyPart(cad::build(hex)).mesh.indices.size() == 9);
 
     const cad::Mesh tri = onlyPart(cad::build(single("triangle"))).mesh;
     CHECK(tri.positions.size() == 9 && tri.indices.size() == 3);
@@ -526,7 +527,238 @@ void testEmptyAndCancel() {
 
 }  // namespace
 
+cad::Mesh withSubdivision(const char* id, int level, int type = 0, int boundary = 0, int limit = 0) {
+    cad::Block block = cad::makeBlock(id);
+    block.modifiers.push_back(cad::makeModifier("subdivision"));
+    block.modifiers[0].values = {static_cast<double>(level), static_cast<double>(type), static_cast<double>(boundary),
+                                 static_cast<double>(limit)};
+    cad::Document doc;
+    doc.blocks.push_back(block);
+    auto r = cad::build(doc);
+    CHECK(r.ok());
+    return onlyPart(r).mesh;
+}
+
+void testFaces() {
+    const cad::Mesh cube = onlyPart(cad::build(single("cube"))).mesh;
+    CHECK(cube.positions.size() / 3 == 8);
+    CHECK(cube.faceSizes.size() == 6);
+    for (const uint32_t n : cube.faceSizes)
+        CHECK(n == 4);
+    CHECK(cube.faceIndices.size() == 24 && cube.indices.size() == 36);
+
+    const cad::Mesh sphere = onlyPart(cad::build(single("sphere"))).mesh;
+    CHECK(!sphere.faceSizes.empty());
+    CHECK(watertight(sphere));
+
+    cad::Mesh quad;
+    for (const float c : {0.f, 0.f, 0.f, 4.f, 0.f, 0.f, 4.f, 1.f, 0.f, 0.f, 1.f, 0.f})
+        quad.positions.push_back(c);
+    cad::addFace(quad, {0, 1, 2, 3});
+    cad::triangulate(quad);
+    CHECK(quad.indices.size() == 6);
+
+    cad::Mesh concave;
+    for (const float c : {0.f, 0.f, 0.f, 4.f, 0.f, 0.f, 4.f, 4.f, 0.f, 2.f, 1.f, 0.f, 0.f, 4.f, 0.f})
+        concave.positions.push_back(c);
+    cad::addFace(concave, {0, 1, 2, 3, 4});
+    cad::triangulate(concave);
+    CHECK(concave.indices.size() == 9);
+    double area = 0.0;
+    for (std::size_t t = 0; t < 9; t += 3) {
+        const float* p0 = &concave.positions[concave.indices[t] * 3];
+        const float* p1 = &concave.positions[concave.indices[t + 1] * 3];
+        const float* p2 = &concave.positions[concave.indices[t + 2] * 3];
+        area += 0.5 * ((p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]));
+    }
+    CHECK(std::abs(area - 10.0) < 1e-5);
+}
+
+void testObjPolygons() {
+    cad::ObjImport imported;
+    std::string error;
+    CHECK(cad::parseObj("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n", imported, error));
+    CHECK(imported.objects.size() == 1);
+    const cad::Mesh& m = imported.objects[0].mesh;
+    CHECK(m.faceSizes.size() == 1 && m.faceSizes[0] == 4 && m.indices.size() == 6);
+
+    cad::Scene scene;
+    cad::Part part;
+    part.mesh = onlyPart(cad::build(single("cube"))).mesh;
+    scene.parts.push_back(part);
+    std::string obj, mtl;
+    cad::writeObj(scene, obj, mtl, "a.mtl");
+    std::size_t quads = 0, pos = 0;
+    while ((pos = obj.find("\nf ", pos)) != std::string::npos) {
+        const std::size_t end = obj.find('\n', pos + 1);
+        std::size_t spaces = 0;
+        for (std::size_t i = pos + 1; i < end; ++i)
+            spaces += obj[i] == ' ';
+        quads += spaces == 4;
+        pos = end;
+    }
+    CHECK(quads == 6);
+    cad::writeObj(scene, obj, mtl, "a.mtl", false);
+    CHECK(obj.find("\nf 1 4 3\n") != std::string::npos || obj.find("\nf ") != std::string::npos);
+}
+
+void testSubdivision() {
+    const cad::Mesh one = withSubdivision("cube", 1);
+    CHECK(one.positions.size() / 3 == 26);
+    CHECK(one.faceSizes.size() == 24);
+    CHECK(indicesValid(one) && watertight(one));
+    const cad::Mesh two = withSubdivision("cube", 2);
+    CHECK(two.positions.size() / 3 == 98 && two.faceSizes.size() == 96);
+    CHECK(watertight(two));
+
+    const double base = signedVolume(onlyPart(cad::build(single("cube"))).mesh);
+    const double smooth = signedVolume(one);
+    CHECK(smooth > 0.0 && smooth < base);
+
+    const cad::Mesh rect = withSubdivision("rectangle", 1);
+    CHECK(rect.positions.size() / 3 == 9 && rect.faceSizes.size() == 4);
+    float maxX = 0.f;
+    for (std::size_t i = 0; i < rect.positions.size(); i += 3)
+        maxX = std::max(maxX, std::abs(rect.positions[i]));
+    CHECK(maxX > 0.f && maxX <= 5.0f);
+
+    double sum[3] = {0, 0, 0};
+    for (std::size_t i = 0; i < one.positions.size(); i += 3)
+        for (int k = 0; k < 3; ++k)
+            sum[k] += one.positions[i + k];
+    for (const double c : sum)
+        CHECK(std::abs(c) < 1e-3);
+
+    const cad::Mesh simple = withSubdivision("cube", 1, 1);
+    CHECK(simple.positions.size() / 3 == 26 && simple.faceSizes.size() == 24);
+    for (std::size_t i = 0; i < simple.positions.size(); ++i)
+        CHECK(std::abs(simple.positions[i]) <= 5.0f + 1e-5f);
+    CHECK(std::abs(signedVolume(simple) - 1000.0) < 1e-2);
+
+    const cad::Mesh corners = withSubdivision("rectangle", 1, 0, 1);
+    CHECK(std::abs(corners.positions[0] + 5.0f) < 1e-5f && std::abs(rect.positions[0] + 3.75f) < 1e-5f);
+
+    const cad::Mesh limit = withSubdivision("cube", 1, 0, 0, 1);
+    CHECK(limit.positions.size() == one.positions.size() && watertight(limit));
+    CHECK(signedVolume(limit) > 0.0 && signedVolume(limit) < signedVolume(one));
+
+    const cad::Mesh tri = withSubdivision("triangle", 2);
+    CHECK(!tri.indices.empty() && indicesValid(tri));
+}
+
+cad::Modifier selectionModifier(const char* id, cad::SelectionKind kind, std::vector<int> indices,
+                                std::vector<double> values) {
+    cad::Modifier modifier = cad::makeModifier(id);
+    modifier.selection = {kind, std::move(indices)};
+    for (std::size_t i = 0; i < values.size(); ++i)
+        modifier.values[i] = values[i];
+    return modifier;
+}
+
+cad::EvalResult buildCube(std::vector<cad::Modifier> modifiers) {
+    cad::Block block = cad::makeBlock("cube");
+    block.modifiers = std::move(modifiers);
+    cad::Document doc;
+    doc.blocks.push_back(block);
+    return cad::build(doc);
+}
+
+void testSelection() {
+    using cad::SelectionKind;
+    const cad::Modifier defaults = cad::makeModifier("move");
+    CHECK(defaults.selection.kind == SelectionKind::Vertex && defaults.selection.indices == std::vector<int>{0});
+    CHECK(cad::makeModifier("extrude").selection.kind == SelectionKind::Face);
+    CHECK(cad::makeModifier("mirror").selection.indices.empty());
+
+    const auto vertex = buildCube({selectionModifier("move", SelectionKind::Vertex, {6}, {0.0, 0.0, 2.0})});
+    CHECK(vertex.ok());
+    const cad::Mesh& peak = vertex.scene.parts[0].mesh;
+    CHECK(peak.positions.size() / 3 == 8 && watertight(peak));
+    CHECK(std::abs(peak.positions[6 * 3 + 2] - 7.0f) < 1e-5f);
+    CHECK(vertex.selections.size() == 1 && vertex.selections[0].modifier == 0 && vertex.selections[0].count == 8);
+    CHECK(vertex.selections[0].texts.size() == 1 && vertex.selections[0].texts[0].find("Titik 7 / 8") == 0);
+    CHECK(vertex.selections[0].texts[0].find("7)") != std::string::npos);
+    CHECK(vertex.scene.parts[0].highlights.size() == 1 && vertex.scene.parts[0].highlights[0].positions.size() == 3 &&
+          std::abs(vertex.scene.parts[0].highlights[0].positions[2] - 7.0f) < 1e-5f);
+
+    const auto several = buildCube({selectionModifier("move", SelectionKind::Vertex, {4, 5, 6, 7}, {0.0, 0.0, 4.0})});
+    CHECK(several.ok() && several.scene.parts[0].highlights.size() == 4);
+    CHECK(std::abs(signedVolume(several.scene.parts[0].mesh) - 1400.0) < 1e-2);
+    const auto face = buildCube({selectionModifier("move", SelectionKind::Face, {1}, {0.0, 0.0, 4.0})});
+    CHECK(face.ok() && std::abs(signedVolume(face.scene.parts[0].mesh) - 1400.0) < 1e-2);
+    const auto edge = buildCube({selectionModifier("move", SelectionKind::Edge, {0, 1}, {0.0, 0.0, 1.0})});
+    CHECK(edge.ok() && edge.selections[0].count == 12 && edge.scene.parts[0].highlights.size() == 2);
+
+    const auto up = buildCube({selectionModifier("extrude", SelectionKind::Face, {1}, {5.0})});
+    CHECK(up.ok());
+    const cad::Mesh& tall = up.scene.parts[0].mesh;
+    CHECK(tall.positions.size() / 3 == 12 && tall.faceSizes.size() == 10);
+    CHECK(watertight(tall) && std::abs(signedVolume(tall) - 1500.0) < 1e-2);
+    CHECK(up.selections[0].count == 6 && up.selections[0].texts[0].find("Wajah 2 / 10") == 0);
+    CHECK(up.scene.parts[0].highlights.size() == 1 && up.scene.parts[0].highlights[0].positions.size() == 18 &&
+          std::abs(up.scene.parts[0].highlights[0].positions[2] - 10.0f) < 1e-5f);
+
+    const auto twoFaces = buildCube({selectionModifier("extrude", SelectionKind::Face, {1, 0}, {3.0})});
+    CHECK(twoFaces.ok() && watertight(twoFaces.scene.parts[0].mesh) &&
+          std::abs(signedVolume(twoFaces.scene.parts[0].mesh) - 1600.0) < 1e-2);
+    const auto down = buildCube({selectionModifier("extrude", SelectionKind::Face, {1}, {-3.0})});
+    CHECK(down.ok() && watertight(down.scene.parts[0].mesh) &&
+          std::abs(signedVolume(down.scene.parts[0].mesh) - 700.0) < 1e-2);
+
+    CHECK(!buildCube({selectionModifier("extrude", SelectionKind::Face, {1}, {0.0})}).ok());
+    CHECK(!buildCube({selectionModifier("extrude", SelectionKind::Vertex, {0}, {1.0})}).ok());
+    CHECK(!buildCube({selectionModifier("extrude", SelectionKind::Face, {9}, {1.0})}).ok());
+    CHECK(!buildCube({selectionModifier("move", SelectionKind::Vertex, {1, 99}, {1.0, 0.0, 0.0})}).ok());
+    CHECK(!buildCube({selectionModifier("move", SelectionKind::Vertex, {-1}, {1.0, 0.0, 0.0})}).ok());
+
+    const auto empty = buildCube({selectionModifier("move", SelectionKind::Vertex, {}, {1.0, 0.0, 0.0})});
+    CHECK(empty.ok() && !empty.diagnostics.empty() && empty.scene.parts[0].mesh.positions[0] == -5.0f);
+
+    cad::Modifier mirror = cad::makeModifier("mirror");
+    mirror.values = {1, 0, 0, 8, 0, 0};
+    const auto chained = buildCube({selectionModifier("extrude", SelectionKind::Face, {1}, {5.0}),
+                                    selectionModifier("move", SelectionKind::Face, {1}, {0.0, 0.0, 4.0}), mirror});
+    CHECK(chained.ok() && chained.scene.parts[0].mesh.positions.size() / 3 == 24);
+    CHECK(std::abs(signedVolume(chained.scene.parts[0].mesh) - 3800.0) < 1e-1);
+    CHECK(chained.selections.size() == 2 && chained.selections[1].modifier == 1);
+
+    const auto after = buildCube({mirror, selectionModifier("extrude", SelectionKind::Face, {1}, {5.0})});
+    CHECK(after.ok() && std::abs(signedVolume(after.scene.parts[0].mesh) - 2500.0) < 1e-1);
+}
+
+void testBake() {
+    cad::Document doc;
+    cad::Block cube = cad::makeBlock("cube");
+    cad::setParam(cube, "pos.x", 10);
+    cad::setParam(cube, "scale.x", 2);
+    doc.blocks.push_back(cube);
+    const cad::EvalResult result = cad::build(doc);
+    CHECK(result.ok() && result.scene.parts.size() == 1);
+    const cad::Part& part = result.scene.parts[0];
+    const cad::Mesh baked = cad::bakeTransform(part.mesh, part.transform);
+    float minX = 1e9f, maxX = -1e9f;
+    for (std::size_t v = 0; v < baked.positions.size(); v += 3) {
+        minX = std::min(minX, baked.positions[v]);
+        maxX = std::max(maxX, baked.positions[v]);
+    }
+    CHECK(std::abs(minX - 0.0f) < 1e-3f && std::abs(maxX - 20.0f) < 1e-3f);
+    CHECK(signedVolume(baked) > 0 && std::abs(signedVolume(baked) - 2000.0) < 1.0);
+    CHECK(baked.faceSizes.size() == 6);
+
+    const float mirrored[16] = {-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    const cad::Mesh flipped = cad::bakeTransform(part.mesh, mirrored);
+    CHECK(signedVolume(flipped) > 0);
+
+    cad::Document reuse;
+    cad::Block block = cad::makeBlock("mesh");
+    block.mesh = std::make_shared<const cad::Mesh>(baked);
+    reuse.blocks.push_back(block);
+    const cad::EvalResult again = cad::build(reuse);
+    CHECK(again.ok() && std::abs(signedVolume(again.scene.parts[0].mesh) - 2000.0) < 1.0);
+}
+
 int main() {
+    testBake();
     testRegistry();
     testDefaultsBuild();
     testSolids();
@@ -539,6 +771,10 @@ int main() {
     testChildren();
     testLocalSpace();
     testMirror();
+    testFaces();
+    testSubdivision();
+    testObjPolygons();
+    testSelection();
     testObj();
     testEmptyAndCancel();
     if (failures == 0)

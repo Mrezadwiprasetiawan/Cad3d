@@ -31,6 +31,8 @@ public:
     ~TabMenuBar() override;
 
     int addTab(const QString& label);
+    int addActionTab(const QString& label);
+    void setTabLabel(int tab, const QString& label);
     void setGroups(int tab, const QList<Group>& groups);
     int tabCount() const { return buttons_.size(); }
 
@@ -46,6 +48,7 @@ public:
 
 signals:
     void itemActivated(int tab, const QString& id);
+    void tabTriggered(int tab);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -66,6 +69,7 @@ private:
     QHBoxLayout* layout_;
     QList<QToolButton*> buttons_;
     QList<QList<Group>> groups_;
+    QList<bool> actionTabs_;
     QPointer<QWidget> panel_;
     int openTab_ = -1;
     bool pinned_ = false;

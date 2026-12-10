@@ -1,3 +1,4 @@
+#include <ui/ChoiceField.h>
 #include <ui/NumberField.h>
 #include <ui/TabMenuBar.h>
 #include <ui/View.h>
@@ -169,6 +170,25 @@ void testSetValue() {
     CHECK(ui::NumberField::format(2.5, ui::NumberField::Kind::Float) == "2.5");
 }
 
+void testChoiceField() {
+    ui::ChoiceField field;
+    field.setChoices({"Catmull-Clark", "Simple"});
+    CHECK(field.count() == 2 && field.index() == 0);
+    int emitted = 0, last = -1;
+    QObject::connect(&field, &ui::ChoiceField::indexChanged, [&](int i) {
+        ++emitted;
+        last = i;
+    });
+    field.setIndex(1);
+    CHECK(field.index() == 1 && emitted == 0);
+    field.show();
+    QCoreApplication::processEvents();
+    field.setChoices({"A", "B", "C"});
+    CHECK(field.count() == 3 && emitted == 0);
+    Q_EMIT field.activated(2);
+    CHECK(emitted == 1 && last == 2);
+}
+
 QList<ui::TabMenuBar::Group> sampleGroups() {
     QList<ui::TabMenuBar::Group> groups;
     groups.append({"Dasar", {{"triangle", "Segitiga"}, {"rectangle", "Persegi"}}, {}});
@@ -189,6 +209,10 @@ void testTabMenuHover() {
     ui::View root;
     auto* bar = root.emplace<ui::TabMenuBar>();
     bar->addTab("Geometri");
+    bar->setTabLabel(0, "Geometry");
+    CHECK(bar->tabButton(0)->text().startsWith("Geometry"));
+    bar->setTabLabel(5, "x");
+    bar->setTabLabel(0, "Geometri");
     bar->setGroups(0, sampleGroups());
     root.addStretch();
     root.resize(600, 400);
@@ -225,6 +249,35 @@ void testTabMenuHover() {
     CHECK(bar->isOpen());
     leave(bar->panel());
     CHECK(waitFor([&] { return !bar->isOpen(); }));
+}
+
+void testActionTab() {
+    ui::View root;
+    auto* bar = root.emplace<ui::TabMenuBar>();
+    bar->addTab("Geometri");
+    bar->setGroups(0, sampleGroups());
+    const int action = bar->addActionTab("Pengaturan");
+    bar->setGroups(action, sampleGroups());
+    root.addStretch();
+    root.resize(600, 400);
+    root.show();
+
+    CHECK(!bar->tabButton(action)->text().contains(QChar(0x25BE)) && bar->tabButton(0)->text().contains(QChar(0x25BE)));
+    int triggered = -1;
+    QObject::connect(bar, &ui::TabMenuBar::tabTriggered, [&](int tab) { triggered = tab; });
+
+    enter(bar->tabButton(action));
+    settle(100);
+    CHECK(!bar->isOpen());
+    bar->openMenu(action);
+    CHECK(!bar->isOpen());
+
+    bar->openMenu(0);
+    CHECK(bar->isOpen());
+    bar->tabButton(action)->click();
+    CHECK(triggered == action && !bar->isOpen());
+    bar->setTabLabel(action, "Settings");
+    CHECK(bar->tabButton(action)->text() == "Settings");
 }
 
 void testTabMenuClick() {
@@ -298,7 +351,9 @@ int main(int argc, char** argv) {
     testNonNegativeAndClamp();
     testIntField();
     testSetValue();
+    testChoiceField();
     testTabMenuHover();
+    testActionTab();
     testTabMenuClick();
     testTabMenuClampsToWindow();
     if (failures == 0)

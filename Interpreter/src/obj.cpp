@@ -1,5 +1,7 @@
 #include <cad/obj.h>
 
+#include <cad/mesh_ops.h>
+
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -45,7 +47,8 @@ bool parseIndex(std::string_view token, long long vertexCount, long long& index)
 
 struct Pending {
     std::string name;
-    std::vector<uint32_t> triangles;
+    std::vector<uint32_t> sizes;
+    std::vector<uint32_t> corners;
 };
 
 void appendNumber(std::string& out, double value, int precision = 9) {
@@ -109,10 +112,9 @@ bool parseObj(std::string_view text, ObjImport& out, std::string& error) {
                 }
                 face.push_back(static_cast<uint32_t>(index));
             }
-            for (std::size_t k = 1; k + 1 < face.size(); ++k) {
-                pending.back().triangles.push_back(face[0]);
-                pending.back().triangles.push_back(face[k]);
-                pending.back().triangles.push_back(face[k + 1]);
+            if (face.size() >= 3) {
+                pending.back().sizes.push_back(static_cast<uint32_t>(face.size()));
+                pending.back().corners.insert(pending.back().corners.end(), face.begin(), face.end());
             }
         } else if (key == "o" || key == "g") {
             std::string name;
@@ -121,28 +123,30 @@ bool parseObj(std::string_view text, ObjImport& out, std::string& error) {
                     name += ' ';
                 name += std::string(tokens[k]);
             }
-            if (pending.back().triangles.empty())
+            if (pending.back().sizes.empty())
                 pending.back().name = name;
             else
-                pending.push_back({name, {}});
+                pending.push_back({name, {}, {}});
         }
     }
 
     for (const Pending& item : pending) {
-        if (item.triangles.empty())
+        if (item.sizes.empty())
             continue;
         ObjObject object;
         object.name = item.name;
         std::unordered_map<uint32_t, uint32_t> remap;
-        for (const uint32_t source : item.triangles) {
+        for (const uint32_t source : item.corners) {
             auto it = remap.find(source);
             if (it == remap.end()) {
                 it = remap.emplace(source, static_cast<uint32_t>(object.mesh.positions.size() / 3)).first;
                 for (int k = 0; k < 3; ++k)
                     object.mesh.positions.push_back(positions[static_cast<std::size_t>(source) * 3 + k]);
             }
-            object.mesh.indices.push_back(it->second);
+            object.mesh.faceIndices.push_back(it->second);
         }
+        object.mesh.faceSizes = item.sizes;
+        triangulate(object.mesh);
         out.objects.push_back(std::move(object));
     }
 
@@ -153,7 +157,7 @@ bool parseObj(std::string_view text, ObjImport& out, std::string& error) {
     return true;
 }
 
-void writeObj(const Scene& scene, std::string& obj, std::string& mtl, const std::string& mtlName) {
+void writeObj(const Scene& scene, std::string& obj, std::string& mtl, const std::string& mtlName, bool keepPolygons) {
     obj.clear();
     mtl.clear();
     obj += "# CAD3D\n";
@@ -185,10 +189,21 @@ void writeObj(const Scene& scene, std::string& obj, std::string& mtl, const std:
             appendNumber(obj, m[2] * x + m[6] * y + m[10] * z + m[14]);
             obj += '\n';
         }
-        for (std::size_t t = 0; t + 2 < part.mesh.indices.size(); t += 3) {
-            obj += "f " + std::to_string(base + part.mesh.indices[t]) + " " +
-                   std::to_string(base + part.mesh.indices[t + 1]) + " " +
-                   std::to_string(base + part.mesh.indices[t + 2]) + "\n";
+        if (!part.mesh.faceSizes.empty() && keepPolygons) {
+            std::size_t cursor = 0;
+            for (const uint32_t n : part.mesh.faceSizes) {
+                obj += 'f';
+                for (uint32_t k = 0; k < n; ++k)
+                    obj += ' ' + std::to_string(base + part.mesh.faceIndices[cursor + k]);
+                obj += '\n';
+                cursor += n;
+            }
+        } else {
+            for (std::size_t t = 0; t + 2 < part.mesh.indices.size(); t += 3) {
+                obj += "f " + std::to_string(base + part.mesh.indices[t]) + " " +
+                       std::to_string(base + part.mesh.indices[t + 1]) + " " +
+                       std::to_string(base + part.mesh.indices[t + 2]) + "\n";
+            }
         }
         base += vertexCount;
 

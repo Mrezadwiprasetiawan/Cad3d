@@ -1,4 +1,5 @@
 #include <app/GeometryView.h>
+#include <app/Language.h>
 
 #include <app/BlockCard.h>
 
@@ -14,10 +15,37 @@
 
 namespace app {
 
+namespace {
+
+int preorderOf(const std::vector<cad::Block>& blocks, const std::vector<int>& path, std::size_t depth, int& counter) {
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+        const int here = counter++;
+        if (static_cast<int>(i) == path[depth]) {
+            if (depth + 1 == path.size())
+                return here;
+            return preorderOf(blocks[i].children, path, depth + 1, counter);
+        }
+        int skip = 0;
+        std::vector<const cad::Block*> stack{&blocks[i]};
+        while (!stack.empty()) {
+            const cad::Block* b = stack.back();
+            stack.pop_back();
+            for (const cad::Block& child : b->children) {
+                ++skip;
+                stack.push_back(&child);
+            }
+        }
+        counter += skip;
+    }
+    return -1;
+}
+
+}  // namespace
+
 GeometryView::GeometryView(QWidget* parent) : ui::View(Orientation::Vertical, parent) {
     setPadding(0);
 
-    caption_ = emplace<QLabel>(QStringLiteral("Geometri"));
+    caption_ = emplace<QLabel>(translate("tab.geometry"));
 
     scroll_ = new QScrollArea;
     scroll_->setWidgetResizable(true);
@@ -31,16 +59,53 @@ GeometryView::GeometryView(QWidget* parent) : ui::View(Orientation::Vertical, pa
 
     applyTheme();
     rebuildCards();
+
+    connect(&Language::instance(), &Language::changed, this, [this] {
+        caption_->setText(translate("tab.geometry"));
+        rebuildCards();
+    });
 }
 
 void GeometryView::setDocument(cad::Document document) {
     document_ = std::move(document);
     rebuildCards();
+    emit libraryChanged();
+    emit changed();
+}
+
+cad::Block GeometryView::blockFromId(const QString& id) const {
+    if (id.startsWith(QLatin1String("lib:"))) {
+        bool ok = false;
+        const int index = id.mid(4).toInt(&ok);
+        if (!ok || index < 0 || index >= static_cast<int>(document_.library.size()))
+            return {};
+        const cad::LibraryMesh& entry = document_.library[static_cast<std::size_t>(index)];
+        cad::Block block = cad::makeBlock("mesh");
+        block.name = entry.name;
+        block.mesh = entry.mesh;
+        return block;
+    }
+    return cad::makeBlock(id.toStdString());
+}
+
+void GeometryView::addToLibrary(const QString& name, std::shared_ptr<const cad::Mesh> mesh) {
+    QString unique = name.isEmpty() ? QStringLiteral("Mesh") : name;
+    const auto taken = [&](const QString& candidate) {
+        for (const cad::LibraryMesh& entry : document_.library)
+            if (QString::fromStdString(entry.name) == candidate)
+                return true;
+        return false;
+    };
+    for (int n = 2; taken(unique); ++n)
+        unique = QStringLiteral("%1 %2").arg(name.isEmpty() ? QStringLiteral("Mesh") : name).arg(n);
+    document_.library.push_back({unique.toStdString(), std::move(mesh)});
+    rebuildCards();
+    emit libraryChanged();
     emit changed();
 }
 
 void GeometryView::addBlock(const QString& typeId) {
-    cad::Block block = cad::makeBlock(typeId.toStdString());
+    cad::Block block = blockFromId(typeId);
     if (block.type.empty())
         return;
     document_.blocks.push_back(std::move(block));
@@ -56,7 +121,7 @@ void GeometryView::addChild(const std::vector<int>& path, const QString& typeId)
     cad::Block* parent = blockAt(path);
     if (!parent)
         return;
-    cad::Block block = cad::makeBlock(typeId.toStdString());
+    cad::Block block = blockFromId(typeId);
     if (block.type.empty())
         return;
     parent->children.push_back(std::move(block));
@@ -101,18 +166,26 @@ void GeometryView::setStatus(const QString& text, bool error) {
     applyTheme();
 }
 
-QList<ui::TabMenuBar::Group> GeometryView::menuGroups() {
+QList<ui::TabMenuBar::Group> GeometryView::menuGroups(const std::vector<cad::LibraryMesh>& library) {
     QList<ui::TabMenuBar::Group> groups;
     for (const cad::BlockCategory category :
          {cad::BlockCategory::Basic, cad::BlockCategory::Advanced, cad::BlockCategory::High}) {
         ui::TabMenuBar::Group group;
         const std::string_view label = cad::categoryLabel(category);
-        group.label = QString::fromUtf8(label.data(), static_cast<qsizetype>(label.size()));
+        const char* categoryKey = category == cad::BlockCategory::Basic      ? "category.basic"
+                                  : category == cad::BlockCategory::Advanced ? "category.advanced"
+                                                                             : "category.high";
+        group.label = translateOr(QString::fromLatin1(categoryKey), QString::fromUtf8(label.data(), static_cast<qsizetype>(label.size())));
         for (const cad::BlockType& type : cad::blockTypes())
             if (type.category == category)
-                group.items.push_back({QString::fromStdString(type.id), QString::fromStdString(type.label)});
+                group.items.push_back({QString::fromStdString(type.id),
+                                       translateOr(QStringLiteral("block.") + QString::fromStdString(type.id),
+                                                   QString::fromStdString(type.label))});
+        if (category == cad::BlockCategory::High)
+            for (std::size_t i = 0; i < library.size(); ++i)
+                group.items.push_back({QStringLiteral("lib:%1").arg(i), QString::fromStdString(library[i].name)});
         if (group.items.isEmpty())
-            group.emptyText = QStringLiteral("Belum ada");
+            group.emptyText = translate("menu.empty");
         groups.push_back(group);
     }
     return groups;
@@ -140,8 +213,9 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
         node->setSpacing(6);
         container->add(node);
 
-        auto* card = new BlockCard(*type, block, ++number);
+        auto* card = new BlockCard(*type, block, ++number, document_.library);
         node->add(card);
+        cardOrder_.push_back(card);
 
         QPointer<QWidget> childArea;
         if (!block.children.empty()) {
@@ -178,6 +252,10 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
             if (childArea)
                 childArea->setVisible(!collapsed);
         });
+        connect(card, &BlockCard::bakeRequested, this, [this, here] {
+            int counter = 0;
+            emit bakeRequested(preorderOf(document_.blocks, here, 0, counter));
+        });
         connect(card, &BlockCard::childRequested, this,
                 [this, here](const QString& id) { addChild(here, id); });
         connect(card, &BlockCard::modifierAddRequested, this, [this, here](const QString& id) {
@@ -209,6 +287,49 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
             values[static_cast<std::size_t>(param)] = value;
             emit changed();
         });
+        connect(card, &BlockCard::modifierKindChanged, this, [this, here](int modifier, int kind) {
+            QTimer::singleShot(0, this, [this, here, modifier, kind] {
+                cad::Block* b = blockAt(here);
+                if (!b || modifier < 0 || modifier >= static_cast<int>(b->modifiers.size()) || kind < 0 || kind > 2)
+                    return;
+                cad::Selection& s = b->modifiers[static_cast<std::size_t>(modifier)].selection;
+                if (static_cast<int>(s.kind) == kind)
+                    return;
+                s.kind = static_cast<cad::SelectionKind>(kind);
+                s.indices = {0};
+                selectionInfos_.clear();
+                rebuildCards();
+                emit changed();
+            });
+        });
+        connect(card, &BlockCard::modifierElementAdded, this, [this, here](int modifier) {
+            cad::Block* b = blockAt(here);
+            if (!b || modifier < 0 || modifier >= static_cast<int>(b->modifiers.size()))
+                return;
+            cad::Selection& s = b->modifiers[static_cast<std::size_t>(modifier)].selection;
+            const int count = infoCount(here, modifier);
+            int next = s.indices.empty() ? 0 : s.indices.back() + 1;
+            if (count > 0)
+                next %= count;
+            s.indices.push_back(next);
+            rebuildCards();
+            emit changed();
+        });
+        connect(card, &BlockCard::modifierElementRemoved, this, [this, here](int modifier, int element) {
+            QTimer::singleShot(0, this, [this, here, modifier, element] {
+                cad::Block* b = blockAt(here);
+                if (!b || modifier < 0 || modifier >= static_cast<int>(b->modifiers.size()))
+                    return;
+                auto& indices = b->modifiers[static_cast<std::size_t>(modifier)].selection.indices;
+                if (element < 0 || element >= static_cast<int>(indices.size()))
+                    return;
+                indices.erase(indices.begin() + element);
+                rebuildCards();
+                emit changed();
+            });
+        });
+        connect(card, &BlockCard::modifierElementStepped, this,
+                [this, here](int modifier, int element, int delta) { stepElement(here, modifier, element, delta); });
         connect(card, &BlockCard::removeRequested, this,
                 [this, here] { QTimer::singleShot(0, this, [this, here] { removeBlock(here); }); });
 
@@ -217,6 +338,7 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
 }
 
 void GeometryView::rebuildCards() {
+    cardOrder_.clear();
     const int scrollValue = scroll_->verticalScrollBar()->value();
 
     auto* fresh = new ui::View(Orientation::Vertical);
@@ -228,7 +350,7 @@ void GeometryView::rebuildCards() {
 
     if (document_.blocks.empty()) {
         auto* hint = fresh->emplace<QLabel>(
-            QStringLiteral("Belum ada block. Buka tab Geometri di atas, lalu pilih bentuk untuk menambahkannya."));
+            translate("geometry.hint"));
         hint->setWordWrap(true);
         QPalette palette = hint->palette();
         palette.setColor(QPalette::WindowText, ui::Theme::current().textMuted);
@@ -247,6 +369,49 @@ void GeometryView::rebuildCards() {
     QTimer::singleShot(0, scroll_, [scroll = scroll_, scrollValue] {
         scroll->verticalScrollBar()->setValue(scrollValue);
     });
+    applySelectionInfos();
+}
+
+
+int GeometryView::infoCount(const std::vector<int>& path, int modifier) const {
+    int counter = 0;
+    const int order = path.empty() ? -1 : preorderOf(document_.blocks, path, 0, counter);
+    const auto it = selectionInfos_.find({order, modifier});
+    return it == selectionInfos_.end() ? 0 : it->second.count;
+}
+
+void GeometryView::setSelectionInfos(const std::vector<cad::SelectionInfo>& infos) {
+    selectionInfos_.clear();
+    for (const cad::SelectionInfo& info : infos)
+        selectionInfos_[{info.block, info.modifier}] = info;
+    applySelectionInfos();
+}
+
+void GeometryView::applySelectionInfos() {
+    for (std::size_t c = 0; c < cardOrder_.size(); ++c) {
+        if (!cardOrder_[c])
+            continue;
+        for (auto it = selectionInfos_.lower_bound({static_cast<int>(c), 0});
+             it != selectionInfos_.end() && it->first.first == static_cast<int>(c); ++it) {
+            QStringList texts;
+            for (const std::string& text : it->second.texts)
+                texts << QString::fromStdString(text);
+            cardOrder_[c]->setSelectionInfo(it->second.modifier, texts);
+        }
+    }
+}
+
+void GeometryView::stepElement(const std::vector<int>& path, int modifier, int element, int delta) {
+    cad::Block* b = blockAt(path);
+    if (!b || modifier < 0 || modifier >= static_cast<int>(b->modifiers.size()))
+        return;
+    auto& indices = b->modifiers[static_cast<std::size_t>(modifier)].selection.indices;
+    if (element < 0 || element >= static_cast<int>(indices.size()))
+        return;
+    const int count = infoCount(path, modifier);
+    int& value = indices[static_cast<std::size_t>(element)];
+    value = count > 0 ? ((value + delta) % count + count) % count : std::max(0, value + delta);
+    emit changed();
 }
 
 void GeometryView::applyTheme() {

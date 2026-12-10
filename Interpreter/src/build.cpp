@@ -1,4 +1,6 @@
 #include <cad/blocks.h>
+#include <cad/mesh_ops.h>
+#include <cad/selection.h>
 
 #include <array>
 #include <cmath>
@@ -152,40 +154,8 @@ struct Builder {
                 valid = false;
             }
         }
-        for (const Modifier& modifier : block.modifiers) {
-            const ModifierType* modifierType = findModifierType(modifier.type);
-            const std::string prefix =
-                blockName(index, *type) + "Modifier " + (modifierType ? modifierType->label : modifier.type) + ": ";
-            if (!modifierType) {
-                result.diagnostics.push_back({Severity::Error, index, prefix + "tipe tidak dikenal"});
-                valid = false;
-                continue;
-            }
-            if (modifier.values.size() != modifierType->params.size()) {
-                result.diagnostics.push_back({Severity::Error, index, prefix + "jumlah nilai tidak sesuai"});
-                valid = false;
-                continue;
-            }
-            bool modifierValid = true;
-            for (std::size_t p = 0; p < modifierType->params.size(); ++p) {
-                const ParamDesc& param = modifierType->params[p];
-                const double value = modifier.values[p];
-                if (!(value >= param.min && value <= param.max)) {
-                    result.diagnostics.push_back({Severity::Error, index,
-                                                  prefix + paramName(param) + " harus antara " +
-                                                      numberText(param.min) + " dan " + numberText(param.max)});
-                    modifierValid = false;
-                }
-            }
-            if (modifierValid && modifierType->checker) {
-                const std::string problem = modifierType->checker(ParamView(modifierType->params, modifier.values));
-                if (!problem.empty()) {
-                    result.diagnostics.push_back({Severity::Error, index, prefix + problem});
-                    modifierValid = false;
-                }
-            }
-            valid = valid && modifierValid;
-        }
+        for (const Modifier& modifier : block.modifiers)
+            valid = validateModifier(index, *type, modifier) && valid;
         if (!valid) {
             skipChildren(block);
             return;
@@ -213,9 +183,55 @@ struct Builder {
             part.mesh = *block.mesh;
         else
             part.mesh = type->builder(view);
-        for (const Modifier& modifier : block.modifiers) {
+        std::vector<SelectionInfo> infos;
+        bool failed = false;
+        for (std::size_t m = 0; m < block.modifiers.size() && !failed; ++m) {
+            const Modifier& modifier = block.modifiers[m];
             const ModifierType* modifierType = findModifierType(modifier.type);
-            modifierType->apply(part.mesh, ParamView(modifierType->params, modifier.values));
+            const ParamView modifierView(modifierType->params, modifier.values);
+            if (!modifierType->usesSelection) {
+                modifierType->apply(part.mesh, modifierView);
+                continue;
+            }
+
+            const std::string prefix = blockName(index, *type) + "Modifier " + modifierType->label + ": ";
+            const Selection& selection = modifier.selection;
+            ensureFaces(part.mesh);
+            SelectionInfo info{index, static_cast<int>(m), elementCount(part.mesh, selection.kind), {}};
+            if (selection.indices.empty()) {
+                result.diagnostics.push_back({Severity::Warning, index, prefix + "belum ada elemen terpilih"});
+                infos.push_back(std::move(info));
+                continue;
+            }
+            if (!selectionInRange(part.mesh, selection)) {
+                for (const int element : selection.indices)
+                    info.texts.push_back(describeElement(part.mesh, selection.kind, element));
+                infos.push_back(std::move(info));
+                result.diagnostics.push_back({Severity::Error, index, prefix + "ada elemen di luar jangkauan"});
+                failed = true;
+                break;
+            }
+            const std::string problem = modifierType->applySelected(part.mesh, modifierView, selection);
+            if (!problem.empty()) {
+                infos.push_back(std::move(info));
+                result.diagnostics.push_back({Severity::Error, index, prefix + problem});
+                failed = true;
+                break;
+            }
+            ensureFaces(part.mesh);
+            for (const int element : selection.indices) {
+                info.texts.push_back(describeElement(part.mesh, selection.kind, element));
+                Highlight h = makeHighlight(part.mesh, selection.kind, element);
+                if (!h.positions.empty())
+                    part.highlights.push_back(std::move(h));
+            }
+            infos.push_back(std::move(info));
+        }
+        for (SelectionInfo& info : infos)
+            result.selections.push_back(std::move(info));
+        if (failed) {
+            skipChildren(block);
+            return;
         }
         part.color = {static_cast<float>(view.number("color.r") / 255.0),
                       static_cast<float>(view.number("color.g") / 255.0),
@@ -227,6 +243,42 @@ struct Builder {
 
         for (const Block& child : block.children)
             visit(child, transform);
+    }
+
+    bool validateModifier(int index, const BlockType& type, const Modifier& modifier) {
+        const ModifierType* modifierType = findModifierType(modifier.type);
+        const std::string prefix =
+            blockName(index, type) + "Modifier " + (modifierType ? modifierType->label : modifier.type) + ": ";
+        auto fail = [&](const std::string& message) {
+            result.diagnostics.push_back({Severity::Error, index, prefix + message});
+            return false;
+        };
+        if (!modifierType)
+            return fail("tipe tidak dikenal");
+        if (modifierType->usesSelection) {
+            if (!(modifierType->selectionKinds & (1u << static_cast<unsigned>(modifier.selection.kind))))
+                return fail("tidak mendukung seleksi jenis " +
+                            std::string(selectionKindLabel(modifier.selection.kind)));
+            for (const int element : modifier.selection.indices)
+                if (element < 0)
+                    return fail("nomor elemen tidak boleh negatif");
+        }
+        if (modifier.values.size() != modifierType->params.size())
+            return fail("jumlah nilai tidak sesuai");
+        bool ok = true;
+        for (std::size_t p = 0; p < modifierType->params.size(); ++p) {
+            const ParamDesc& param = modifierType->params[p];
+            const double value = modifier.values[p];
+            if (!(value >= param.min && value <= param.max))
+                ok = fail(paramName(param) + " harus antara " + numberText(param.min) + " dan " +
+                          numberText(param.max)) && ok;
+        }
+        if (ok && modifierType->checker) {
+            const std::string problem = modifierType->checker(ParamView(modifierType->params, modifier.values));
+            if (!problem.empty())
+                ok = fail(problem);
+        }
+        return ok;
     }
 
     void skipChildren(const Block& block) {

@@ -8,7 +8,7 @@
 
 namespace cad {
 
-enum class ParamKind { Float, Int };
+enum class ParamKind { Float, Int, Choice, Bool };
 
 enum class BlockCategory { Basic, Advanced, High, Data };
 
@@ -21,6 +21,7 @@ struct ParamDesc {
     double def = 0.0;
     double min = -1e6;
     double max = 1e6;
+    std::vector<std::string> options = {};
 };
 
 class ParamView {
@@ -50,12 +51,17 @@ struct BlockType {
 
 struct ModifierType {
     using Apply = void (*)(Mesh&, const ParamView&);
+    using ApplySelected = std::string (*)(Mesh&, const ParamView&, const Selection&);
     using Checker = std::string (*)(const ParamView&);
 
     std::string id;
     std::string label;
     std::vector<ParamDesc> params;
     Apply apply = nullptr;
+    ApplySelected applySelected = nullptr;
+    bool usesSelection = false;
+    SelectionKind defaultKind = SelectionKind::Face;
+    unsigned selectionKinds = 7;
     Checker checker = nullptr;
 };
 

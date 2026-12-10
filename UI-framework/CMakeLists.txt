@@ -7,6 +7,7 @@ add_library(ui-framework STATIC
     include/ui/ProgressIndicator.h
     include/ui/View.h
     include/ui/NumberField.h
+    include/ui/ChoiceField.h
     include/ui/TabMenuBar.h
     include/ui/Session.h
     include/ui/SessionHost.h
@@ -14,6 +15,7 @@ add_library(ui-framework STATIC
     src/ProgressIndicator.cpp
     src/View.cpp
     src/NumberField.cpp
+    src/ChoiceField.cpp
     src/TabMenuBar.cpp
     src/Session.cpp
     src/SessionHost.cpp

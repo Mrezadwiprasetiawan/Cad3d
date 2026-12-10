@@ -37,6 +37,7 @@ public:
     ProjectController* project() const { return project_; }
     int fileTab() const { return fileTab_; }
     int geometryTab() const { return geometryTab_; }
+    int settingsTab() const { return settingsTab_; }
 
     void fileAction(const QString& id);
     void setFileChooser(FileChooser chooser) { chooser_ = std::move(chooser); }
@@ -46,9 +47,12 @@ public:
 
 protected:
     void onEnter() override;
+    void onLeave() override;
 
 private:
     void showResult();
+    void retranslate();
+    void bakeBlock(int block);
     void updateTitle();
     void report(const QString& text, bool error);
     bool confirmDiscard();
@@ -65,6 +69,7 @@ private:
     ProjectController* project_;
     int fileTab_ = 0;
     int geometryTab_ = 1;
+    int settingsTab_ = 2;
     QString lastDir_;
     FileChooser chooser_;
     Confirmer confirmer_;

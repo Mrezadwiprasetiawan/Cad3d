@@ -1,5 +1,7 @@
 #include <app/ProjectController.h>
 
+#include <app/Language.h>
+
 #include <app/GeometryView.h>
 #include <app/ProjectFile.h>
 
@@ -45,7 +47,7 @@ ProjectController::ProjectController(GeometryView* view, QObject* parent) : QObj
 }
 
 QString ProjectController::displayName() const {
-    return path_.isEmpty() ? QStringLiteral("Tanpa judul") : QFileInfo(path_).fileName();
+    return path_.isEmpty() ? translate("project.untitled") : QFileInfo(path_).fileName();
 }
 
 void ProjectController::setState(const QString& path, bool dirty) {

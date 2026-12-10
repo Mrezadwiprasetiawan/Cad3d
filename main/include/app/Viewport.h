@@ -65,6 +65,7 @@ private:
     void paintOverlay(QPainter& painter);
     void drawAxisIndicator(QPainter& painter);
     void drawCameraScale(QPainter& painter);
+    void drawSelections(QPainter& painter);
 
     ViewportOptions options_;
     Overlay* overlay_ = nullptr;
@@ -78,6 +79,7 @@ private:
     bool framed_ = false;
     bool glFailed_ = false;
     QPointF lastPos_;
+    QMatrix4x4 viewProjection_;
 
     QOpenGLFunctions_3_3_Core gl_;
     QOpenGLShaderProgram meshProgram_;

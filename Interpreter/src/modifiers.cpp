@@ -1,5 +1,8 @@
 #include <cad/blocks.h>
+#include <cad/mesh_ops.h>
+#include <cad/selection.h>
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -45,15 +48,92 @@ void mirrorApply(Mesh& mesh, const ParamView& v) {
         }
     }
 
-    const std::size_t triangleCount = mesh.indices.size() / 3;
+    ensureFaces(mesh);
     const auto offset = static_cast<uint32_t>(vertexCount);
-    mesh.indices.reserve(mesh.indices.size() * 2);
-    for (std::size_t t = 0; t < triangleCount; ++t) {
-        const uint32_t a = mesh.indices[t * 3], b = mesh.indices[t * 3 + 1], c = mesh.indices[t * 3 + 2];
-        mesh.indices.push_back(c + offset);
-        mesh.indices.push_back(b + offset);
-        mesh.indices.push_back(a + offset);
+    const std::size_t faceCount = mesh.faceSizes.size();
+    const std::size_t cornerCount = mesh.faceIndices.size();
+    mesh.faceSizes.reserve(faceCount * 2);
+    mesh.faceIndices.reserve(cornerCount * 2);
+    std::size_t cursor = 0;
+    for (std::size_t f = 0; f < faceCount; ++f) {
+        const std::size_t n = mesh.faceSizes[f];
+        mesh.faceSizes.push_back(static_cast<uint32_t>(n));
+        for (std::size_t i = 0; i < n; ++i)
+            mesh.faceIndices.push_back(mesh.faceIndices[cursor + n - 1 - i] + offset);
+        cursor += n;
     }
+    triangulate(mesh);
+}
+
+void subdivisionApply(Mesh& mesh, const ParamView& v) {
+    SubdivisionOptions options;
+    options.levels = v.integer("level");
+    options.simple = v.integer("type") == 1;
+    options.keepCorners = v.integer("boundary") == 1;
+    options.limit = v.integer("limit") == 1;
+    subdivide(mesh, options);
+}
+
+std::string moveApply(Mesh& mesh, const ParamView& v, const Selection& selection) {
+    const std::vector<uint32_t> verts = selectionVertices(mesh, selection);
+    const double offset[3] = {v.number("d.x"), v.number("d.y"), v.number("d.z")};
+    for (const uint32_t vertex : verts)
+        for (uint32_t k = 0; k < 3; ++k)
+            mesh.positions[vertex * 3 + k] += static_cast<float>(offset[k]);
+    mesh.normals.clear();
+    triangulate(mesh);
+    return {};
+}
+
+std::string extrudeFace(Mesh& mesh, int faceIndex, double distance) {
+    std::size_t begin = 0;
+    for (int f = 0; f < faceIndex; ++f)
+        begin += mesh.faceSizes[static_cast<std::size_t>(f)];
+    const std::size_t size = mesh.faceSizes[static_cast<std::size_t>(faceIndex)];
+
+    const std::vector<uint32_t> ring(mesh.faceIndices.begin() + static_cast<std::ptrdiff_t>(begin),
+                                     mesh.faceIndices.begin() + static_cast<std::ptrdiff_t>(begin + size));
+    double n[3] = {0, 0, 0};
+    for (std::size_t i = 0; i < size; ++i) {
+        const uint32_t a = ring[i], b = ring[(i + 1) % size];
+        const double p[3] = {mesh.positions[a * 3], mesh.positions[a * 3 + 1], mesh.positions[a * 3 + 2]};
+        const double q[3] = {mesh.positions[b * 3], mesh.positions[b * 3 + 1], mesh.positions[b * 3 + 2]};
+        n[0] += (p[1] - q[1]) * (p[2] + q[2]);
+        n[1] += (p[2] - q[2]) * (p[0] + q[0]);
+        n[2] += (p[0] - q[0]) * (p[1] + q[1]);
+    }
+    const double length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (length < 1e-12)
+        return "wajah " + std::to_string(faceIndex + 1) + " tidak punya arah normal (luas nol)";
+
+    const auto base = static_cast<uint32_t>(mesh.positions.size() / 3);
+    for (const uint32_t vertex : ring)
+        for (uint32_t k = 0; k < 3; ++k)
+            mesh.positions.push_back(mesh.positions[vertex * 3 + k] + static_cast<float>(n[k] / length * distance));
+
+    for (std::size_t i = 0; i < size; ++i) {
+        const uint32_t a = ring[i], b = ring[(i + 1) % size];
+        addFace(mesh, {a, b, base + static_cast<uint32_t>((i + 1) % size), base + static_cast<uint32_t>(i)});
+        mesh.faceIndices[begin + i] = base + static_cast<uint32_t>(i);
+    }
+    return {};
+}
+
+std::string extrudeApply(Mesh& mesh, const ParamView& v, const Selection& selection) {
+    const double distance = v.number("distance");
+    if (distance == 0.0)
+        return "jarak tidak boleh nol";
+    std::vector<int> faces = selection.indices;
+    std::sort(faces.begin(), faces.end());
+    faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
+    for (const int face : faces) {
+        const std::string problem = extrudeFace(mesh, face, distance);
+        if (!problem.empty())
+            return problem;
+    }
+    mesh.normals.clear();
+    triangulate(mesh);
+    return {};
 }
 
 std::string mirrorCheck(const ParamView& v) {
@@ -76,6 +156,38 @@ std::vector<ModifierType> createModifiers() {
     mirror.apply = &mirrorApply;
     mirror.checker = &mirrorCheck;
     types.push_back(std::move(mirror));
+
+
+    ModifierType subdivision;
+    subdivision.id = "subdivision";
+    subdivision.label = "Subdivisi (perhalus)";
+    subdivision.params.push_back({"level", "Level", "Level", "Subdivisi", ParamKind::Int, 1, 1, 5});
+    subdivision.params.push_back({"type", "Tipe", "Tipe", "Subdivisi", ParamKind::Choice, 0, 0, 1,
+                                  {"Catmull-Clark", "Simple"}});
+    subdivision.params.push_back({"boundary", "Tepi", "Tepi", "Subdivisi", ParamKind::Choice, 0, 0, 1,
+                                  {"Semua halus", "Jaga sudut"}});
+    subdivision.params.push_back({"limit", "Limit surface", "Limit surface", "Subdivisi", ParamKind::Bool, 0, 0, 1});
+    subdivision.apply = &subdivisionApply;
+    types.push_back(std::move(subdivision));
+
+    ModifierType move;
+    move.id = "move";
+    move.label = "Geser";
+    move.usesSelection = true;
+    move.defaultKind = SelectionKind::Vertex;
+    const double none[3] = {0, 0, 0};
+    addTriple(move.params, "Geser", "Geser", "d", none);
+    move.applySelected = &moveApply;
+    types.push_back(std::move(move));
+
+    ModifierType extrude;
+    extrude.id = "extrude";
+    extrude.label = "Extrude";
+    extrude.selectionKinds = 1u << static_cast<unsigned>(SelectionKind::Face);
+    extrude.usesSelection = true;
+    extrude.params.push_back({"distance", "Jarak", "Jarak", "Extrude", ParamKind::Float, 1, -kRange, kRange});
+    extrude.applySelected = &extrudeApply;
+    types.push_back(std::move(extrude));
 
     return types;
 }
@@ -102,6 +214,10 @@ Modifier makeModifier(std::string_view typeId) {
     modifier.type = type->id;
     for (const ParamDesc& param : type->params)
         modifier.values.push_back(param.def);
+    if (type->usesSelection) {
+        modifier.selection.kind = type->defaultKind;
+        modifier.selection.indices = {0};
+    }
     return modifier;
 }
 
