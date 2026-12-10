@@ -362,7 +362,8 @@ void testLibrary() {
     CHECK(view.library()[0].name == "Kotak" && view.library()[1].name == "Kotak 2");
 
     const auto groups = app::GeometryView::menuGroups(view.library());
-    CHECK(groups.size() == 3 && groups[2].items.size() == 2 && groups[2].items[0].id == QStringLiteral("lib:0"));
+    CHECK(groups.size() == 3 && groups[2].items.size() == 3 && groups[2].items[0].id == QStringLiteral("lib:0") &&
+          groups[2].items[2].id == app::GeometryView::manageLibraryId());
 
     view.addBlock(QStringLiteral("lib:1"));
     CHECK(view.document().blocks.size() == 2 && view.document().blocks[1].type == "mesh" &&
@@ -373,6 +374,18 @@ void testLibrary() {
     CHECK(view.document().blocks.size() == 2);
     const cad::EvalResult result = cad::build(view.document());
     CHECK(result.ok() && result.scene.parts.size() == 3);
+
+    CHECK(view.renameLibrary(0, QStringLiteral("Baru")) && view.library()[0].name == "Baru");
+    CHECK(view.renameLibrary(0, QStringLiteral("Kotak 2")) && view.library()[0].name == "Kotak 2 2");
+    CHECK(view.renameLibrary(1, QStringLiteral("  ")) && view.library()[1].name == "Mesh");
+    CHECK(!view.renameLibrary(5, QStringLiteral("x")));
+    const int before = libraryChanges;
+    CHECK(view.removeFromLibrary(0) && view.library().size() == 1 && libraryChanges == before + 1);
+    CHECK(!view.removeFromLibrary(3));
+    CHECK(view.document().blocks[1].mesh == mesh);
+    CHECK(app::GeometryView::menuGroups(view.library())[2].items.size() == 2);
+    CHECK(view.removeFromLibrary(0) && view.library().empty());
+    CHECK(app::GeometryView::menuGroups(view.library())[2].items.isEmpty());
 }
 
 void testMenuGroups() {

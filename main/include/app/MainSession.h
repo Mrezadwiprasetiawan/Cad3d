@@ -26,6 +26,7 @@ public:
     enum class Decision { Save, Discard, Cancel };
     using FileChooser = std::function<QString(FileChoice, const QString& suggestion)>;
     using Confirmer = std::function<Decision(const QString& name)>;
+    using Namer = std::function<QString(const QString& suggestion)>;
 
     explicit MainSession(QObject* parent = nullptr);
 
@@ -42,6 +43,7 @@ public:
     void fileAction(const QString& id);
     void setFileChooser(FileChooser chooser) { chooser_ = std::move(chooser); }
     void setConfirmer(Confirmer confirmer) { confirmer_ = std::move(confirmer); }
+    void setNamer(Namer namer) { namer_ = std::move(namer); }
 
     bool canClose() override;
 
@@ -60,6 +62,8 @@ private:
     bool saveAsFlow();
     QString choose(FileChoice choice, const QString& suggestion);
     Decision confirm(const QString& name);
+    QString askLibraryName(const QString& suggestion);
+    void manageLibrary();
 
     ui::TabMenuBar* tabs_;
     GeometryView* geometry_;
@@ -73,6 +77,7 @@ private:
     QString lastDir_;
     FileChooser chooser_;
     Confirmer confirmer_;
+    Namer namer_;
 };
 
 }  // namespace app

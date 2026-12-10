@@ -139,3 +139,12 @@ modifier.subdivision.option.type.0 = Catmull-Clark
 modifier.subdivision.option.type.1 = Simple
 modifier.subdivision.option.boundary.0 = Smooth all
 modifier.subdivision.option.boundary.1 = Keep corners
+
+library.defaultName = Mesh
+menu.library.manage = Manage library...
+dialog.libraryName.title = Mesh name
+dialog.libraryName.label = Mesh name in the library:
+dialog.library.title = Mesh library
+dialog.library.rename = Rename...
+dialog.library.delete = Delete
+dialog.library.close = Close

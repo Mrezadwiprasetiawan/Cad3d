@@ -140,3 +140,12 @@ modifier.subdivision.option.type.0 = Catmull-Clark
 modifier.subdivision.option.type.1 = Simple
 modifier.subdivision.option.boundary.0 = Semua halus
 modifier.subdivision.option.boundary.1 = Jaga sudut
+
+library.defaultName = Mesh
+menu.library.manage = Kelola pustaka...
+dialog.libraryName.title = Nama mesh
+dialog.libraryName.label = Nama mesh di pustaka:
+dialog.library.title = Pustaka mesh
+dialog.library.rename = Ganti nama...
+dialog.library.delete = Hapus
+dialog.library.close = Tutup

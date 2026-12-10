@@ -16,7 +16,13 @@
 
 #include <QDir>
 #include <QFileDialog>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFileInfo>
+#include <QInputDialog>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QVBoxLayout>
 #include <QKeySequence>
 #include <QMessageBox>
 #include <QPushButton>
@@ -61,6 +67,8 @@ MainSession::MainSession(QObject* parent)
     connect(tabs_, &ui::TabMenuBar::itemActivated, this, [this](int tab, const QString& id) {
         if (tab == fileTab_)
             fileAction(id);
+        else if (id == GeometryView::manageLibraryId())
+            manageLibrary();
         else
             geometry_->addBlock(id);
     });
@@ -119,6 +127,29 @@ void MainSession::onEnter() {
     evaluator_->requestNow(geometry_->document());
 }
 
+namespace {
+
+const cad::Block* blockByPreorder(const std::vector<cad::Block>& blocks, int target, int& counter) {
+    for (const cad::Block& block : blocks) {
+        if (counter++ == target)
+            return &block;
+        if (const cad::Block* found = blockByPreorder(block.children, target, counter))
+            return found;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+QString MainSession::askLibraryName(const QString& suggestion) {
+    if (namer_)
+        return namer_(suggestion);
+    bool accepted = false;
+    const QString name = QInputDialog::getText(view(), translate("dialog.libraryName.title"),
+                                               translate("dialog.libraryName.label"), QLineEdit::Normal, suggestion, &accepted);
+    return accepted ? name : QString();
+}
+
 void MainSession::bakeBlock(int block) {
     const cad::EvalResult fresh = cad::build(geometry_->document());
     for (const cad::Part& part : fresh.scene.parts) {
@@ -128,12 +159,69 @@ void MainSession::bakeBlock(int block) {
             report(translate("status.bake.noMesh"), true);
             return;
         }
-        geometry_->addToLibrary(QString::fromStdString(part.name),
+        int counter = 0;
+        const cad::Block* source = blockByPreorder(geometry_->document().blocks, block, counter);
+        QString suggestion;
+        if (source && !source->name.empty())
+            suggestion = QString::fromStdString(source->name);
+        else if (source)
+            suggestion = translateOr(QStringLiteral("block.") + QString::fromStdString(source->type),
+                                     QString::fromStdString(part.name));
+        else
+            suggestion = QString::fromStdString(part.name);
+        const QString chosen = askLibraryName(suggestion).trimmed();
+        if (chosen.isEmpty())
+            return;
+        geometry_->addToLibrary(chosen,
                                 std::make_shared<const cad::Mesh>(cad::bakeTransform(part.mesh, part.transform)));
         report(translate("status.bake.saved", {QString::fromStdString(geometry_->library().back().name)}), false);
         return;
     }
     report(translate("status.bake.noResult"), true);
+}
+
+void MainSession::manageLibrary() {
+    QDialog dialog(view());
+    dialog.setWindowTitle(translate("dialog.library.title"));
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* list = new QListWidget;
+    layout->addWidget(list);
+    auto* buttons = new QDialogButtonBox;
+    auto* rename = buttons->addButton(translate("dialog.library.rename"), QDialogButtonBox::ActionRole);
+    auto* remove = buttons->addButton(translate("dialog.library.delete"), QDialogButtonBox::ActionRole);
+    buttons->addButton(translate("dialog.library.close"), QDialogButtonBox::RejectRole);
+    layout->addWidget(buttons);
+
+    const auto refill = [this, list, rename, remove](int select) {
+        list->clear();
+        for (const cad::LibraryMesh& entry : geometry_->library())
+            list->addItem(QString::fromStdString(entry.name));
+        if (list->count() > 0)
+            list->setCurrentRow(qBound(0, select, list->count() - 1));
+        rename->setEnabled(list->count() > 0);
+        remove->setEnabled(list->count() > 0);
+    };
+    refill(0);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(rename, &QPushButton::clicked, &dialog, [this, list, refill, &dialog] {
+        const int row = list->currentRow();
+        if (row < 0)
+            return;
+        bool accepted = false;
+        const QString name = QInputDialog::getText(&dialog, translate("dialog.libraryName.title"),
+                                                   translate("dialog.libraryName.label"), QLineEdit::Normal,
+                                                   list->currentItem()->text(), &accepted);
+        if (accepted && !name.trimmed().isEmpty()) {
+            geometry_->renameLibrary(row, name);
+            refill(row);
+        }
+    });
+    connect(remove, &QPushButton::clicked, &dialog, [this, list, refill] {
+        const int row = list->currentRow();
+        if (row >= 0 && geometry_->removeFromLibrary(row))
+            refill(row);
+    });
+    dialog.exec();
 }
 
 void MainSession::showResult() {

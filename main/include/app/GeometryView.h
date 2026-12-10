@@ -38,6 +38,9 @@ public:
     void stepElement(const std::vector<int>& path, int modifier, int element, int delta);
 
     void addToLibrary(const QString& name, std::shared_ptr<const cad::Mesh> mesh);
+    bool renameLibrary(int index, const QString& name);
+    bool removeFromLibrary(int index);
+    static QString manageLibraryId() { return QStringLiteral("library:manage"); }
     const std::vector<cad::LibraryMesh>& library() const { return document_.library; }
     static QList<ui::TabMenuBar::Group> menuGroups(const std::vector<cad::LibraryMesh>& library = {});
 
@@ -54,6 +57,7 @@ private:
     void buildLevel(ui::View* container, std::vector<cad::Block>& blocks, std::vector<int>& path, int& number);
     void removeBlock(const std::vector<int>& path);
     cad::Block blockFromId(const QString& id) const;
+    QString uniqueLibraryName(const QString& wanted, int ignore) const;
     void applySelectionInfos();
     int infoCount(const std::vector<int>& path, int modifier) const;
     void applyTheme();

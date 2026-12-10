@@ -132,6 +132,21 @@ int main(int argc, char** argv) {
 
     session.fileAction("tidak-dikenal");
 
+    QString suggested;
+    QString answer = QStringLiteral("Punyaku");
+    session.setNamer([&](const QString& suggestion) {
+        suggested = suggestion;
+        return answer;
+    });
+    const std::size_t libraryBefore = geometry->library().size();
+    emit geometry->bakeRequested(0);
+    CHECK(geometry->library().size() == libraryBefore + 1 && geometry->library().back().name == "Punyaku");
+    CHECK(suggested == "Kubus");
+    answer = QString();
+    emit geometry->bakeRequested(0);
+    CHECK(geometry->library().size() == libraryBefore + 1);
+    CHECK(app::translate("library.defaultName") == "Mesh");
+
     if (failures == 0)
         std::puts("main-session-test: ok");
     return failures == 0 ? 0 : 1;

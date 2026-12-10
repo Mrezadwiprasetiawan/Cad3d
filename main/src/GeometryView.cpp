@@ -88,20 +88,45 @@ cad::Block GeometryView::blockFromId(const QString& id) const {
     return cad::makeBlock(id.toStdString());
 }
 
-void GeometryView::addToLibrary(const QString& name, std::shared_ptr<const cad::Mesh> mesh) {
-    QString unique = name.isEmpty() ? QStringLiteral("Mesh") : name;
+QString GeometryView::uniqueLibraryName(const QString& wanted, int ignore) const {
+    const QString base = wanted.trimmed().isEmpty() ? translate("library.defaultName") : wanted.trimmed();
     const auto taken = [&](const QString& candidate) {
-        for (const cad::LibraryMesh& entry : document_.library)
-            if (QString::fromStdString(entry.name) == candidate)
+        for (std::size_t i = 0; i < document_.library.size(); ++i)
+            if (static_cast<int>(i) != ignore && QString::fromStdString(document_.library[i].name) == candidate)
                 return true;
         return false;
     };
+    QString unique = base;
     for (int n = 2; taken(unique); ++n)
-        unique = QStringLiteral("%1 %2").arg(name.isEmpty() ? QStringLiteral("Mesh") : name).arg(n);
-    document_.library.push_back({unique.toStdString(), std::move(mesh)});
+        unique = QStringLiteral("%1 %2").arg(base).arg(n);
+    return unique;
+}
+
+void GeometryView::addToLibrary(const QString& name, std::shared_ptr<const cad::Mesh> mesh) {
+    document_.library.push_back({uniqueLibraryName(name, -1).toStdString(), std::move(mesh)});
     rebuildCards();
     emit libraryChanged();
     emit changed();
+}
+
+bool GeometryView::renameLibrary(int index, const QString& name) {
+    if (index < 0 || index >= static_cast<int>(document_.library.size()))
+        return false;
+    document_.library[static_cast<std::size_t>(index)].name = uniqueLibraryName(name, index).toStdString();
+    rebuildCards();
+    emit libraryChanged();
+    emit changed();
+    return true;
+}
+
+bool GeometryView::removeFromLibrary(int index) {
+    if (index < 0 || index >= static_cast<int>(document_.library.size()))
+        return false;
+    document_.library.erase(document_.library.begin() + index);
+    rebuildCards();
+    emit libraryChanged();
+    emit changed();
+    return true;
 }
 
 void GeometryView::addBlock(const QString& typeId) {
@@ -184,6 +209,8 @@ QList<ui::TabMenuBar::Group> GeometryView::menuGroups(const std::vector<cad::Lib
         if (category == cad::BlockCategory::High)
             for (std::size_t i = 0; i < library.size(); ++i)
                 group.items.push_back({QStringLiteral("lib:%1").arg(i), QString::fromStdString(library[i].name)});
+        if (category == cad::BlockCategory::High && !library.empty())
+            group.items.push_back({manageLibraryId(), translate("menu.library.manage")});
         if (group.items.isEmpty())
             group.emptyText = translate("menu.empty");
         groups.push_back(group);

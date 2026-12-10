@@ -30,7 +30,17 @@ QString Language::directory() {
     const QByteArray custom = qgetenv("CAD3D_LANG_DIR");
     if (!custom.isEmpty())
         return QString::fromLocal8Bit(custom);
-    return QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("lang"));
+    const QDir appDir(QCoreApplication::applicationDirPath());
+    const QStringList candidates = {
+        appDir.filePath(QStringLiteral("lang")),
+        appDir.filePath(QStringLiteral("../share/cad3d/lang")),
+        appDir.filePath(QStringLiteral("../Resources/lang")),
+    };
+    for (const QString& candidate : candidates) {
+        if (QDir(candidate).exists())
+            return QDir::cleanPath(candidate);
+    }
+    return candidates.front();
 }
 
 QString Language::savedId() {
