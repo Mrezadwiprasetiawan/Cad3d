@@ -1,4 +1,5 @@
 #include <app/MainSession.h>
+#include <app/Picking.h>
 
 #include <app/DebugBar.h>
 #include <app/Language.h>
@@ -85,6 +86,9 @@ MainSession::MainSession(QObject* parent)
     connect(geometry_, &GeometryView::libraryChanged, this,
             [this] { tabs_->setGroups(geometryTab_, GeometryView::menuGroups(geometry_->library())); });
     connect(geometry_, &GeometryView::bakeRequested, this, &MainSession::bakeBlock);
+    connect(geometry_, &GeometryView::focusChanged, viewport_, &Viewport::setHighlightFocus);
+    connect(geometry_, &GeometryView::pickModeChanged, viewport_, &Viewport::setPickMode);
+    connect(viewport_, &Viewport::clicked, this, &MainSession::pickAt);
     connect(geometry_, &GeometryView::changed, this,
             [this] { evaluator_->request(geometry_->document()); });
     connect(evaluator_, &Evaluator::evaluated, this, &MainSession::showResult);
@@ -222,6 +226,22 @@ void MainSession::manageLibrary() {
             refill(row);
     });
     dialog.exec();
+}
+
+void MainSession::pickAt(const QPointF& position) {
+    int block = 0, modifier = 0;
+    cad::SelectionKind kind = cad::SelectionKind::Face;
+    if (!geometry_->pickTarget(block, modifier, kind))
+        return;
+    cad::EvalOptions options;
+    options.pickBlock = block;
+    options.pickModifier = modifier;
+    const cad::EvalResult fresh = cad::build(geometry_->document(), options);
+    if (!fresh.pick.valid)
+        return;
+    const int element = pickElement(fresh.pick.mesh, fresh.pick.kind, matrixFromColumns(fresh.pick.transform),
+                                    viewport_->viewProjection(), QSizeF(viewport_->size()), position);
+    geometry_->togglePickedElement(element);
 }
 
 void MainSession::showResult() {

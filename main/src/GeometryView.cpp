@@ -1,4 +1,5 @@
 #include <app/GeometryView.h>
+#include <app/FontSettings.h>
 #include <app/Language.h>
 
 #include <app/BlockCard.h>
@@ -7,6 +8,10 @@
 
 #include <cad/blocks.h>
 
+#include <algorithm>
+#include <cmath>
+
+#include <QApplication>
 #include <QLabel>
 #include <QPointer>
 #include <QScrollArea>
@@ -40,6 +45,16 @@ int preorderOf(const std::vector<cad::Block>& blocks, const std::vector<int>& pa
     return -1;
 }
 
+cad::Block* byPreorder(std::vector<cad::Block>& blocks, int target, int& counter) {
+    for (cad::Block& block : blocks) {
+        if (counter++ == target)
+            return &block;
+        if (cad::Block* found = byPreorder(block.children, target, counter))
+            return found;
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 GeometryView::GeometryView(QWidget* parent) : ui::View(Orientation::Vertical, parent) {
@@ -64,10 +79,31 @@ GeometryView::GeometryView(QWidget* parent) : ui::View(Orientation::Vertical, pa
         caption_->setText(translate("tab.geometry"));
         rebuildCards();
     });
+    connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* now) {
+        if (rebuilding_ || !now)
+            return;
+        for (std::size_t c = 0; c < cardOrder_.size(); ++c)
+            if (cardOrder_[c] && (cardOrder_[c] == now || cardOrder_[c]->isAncestorOf(now))) {
+                setFocusTarget(static_cast<int>(c), cardOrder_[c]->modifierOf(now));
+                return;
+            }
+    });
+    connect(&FontSettings::instance(), &FontSettings::changed, this, [this] {
+        updateMinimumWidth();
+        rebuildCards();
+    });
+    updateMinimumWidth();
+}
+
+void GeometryView::updateMinimumWidth() {
+    constexpr int kColumns = 40;
+    setMinimumWidth(fontMetrics().horizontalAdvance(QLatin1Char('M')) * kColumns);
 }
 
 void GeometryView::setDocument(cad::Document document) {
     document_ = std::move(document);
+    setPickTarget(-1, -1);
+    setFocusTarget(-1, -1);
     rebuildCards();
     emit libraryChanged();
     emit changed();
@@ -143,6 +179,8 @@ void GeometryView::addBlock(const QString& typeId) {
 }
 
 void GeometryView::addChild(const std::vector<int>& path, const QString& typeId) {
+    setPickTarget(-1, -1);
+    setFocusTarget(-1, -1);
     cad::Block* parent = blockAt(path);
     if (!parent)
         return;
@@ -168,6 +206,8 @@ cad::Block* GeometryView::blockAt(const std::vector<int>& path) {
 }
 
 void GeometryView::removeBlock(const std::vector<int>& path) {
+    setPickTarget(-1, -1);
+    setFocusTarget(-1, -1);
     if (path.empty())
         return;
     std::vector<cad::Block>* level = &document_.blocks;
@@ -285,13 +325,27 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
         });
         connect(card, &BlockCard::childRequested, this,
                 [this, here](const QString& id) { addChild(here, id); });
+        connect(card, &BlockCard::modifierFocused, this,
+                [this, here](int modifier) { setFocusTarget(preorderOfPath(here), modifier); });
+        connect(card, &BlockCard::modifierPickToggled, this, [this, here](int modifier, bool active) {
+            if (active) {
+                const int order = preorderOfPath(here);
+                setFocusTarget(order, modifier);
+                setPickTarget(order, modifier);
+            } else {
+                setPickTarget(-1, -1);
+            }
+        });
         connect(card, &BlockCard::modifierAddRequested, this, [this, here](const QString& id) {
             cad::Block* b = blockAt(here);
             cad::Modifier modifier = cad::makeModifier(id.toStdString());
             if (!b || modifier.type.empty())
                 return;
             b->modifiers.push_back(std::move(modifier));
+            const int order = preorderOfPath(here);
+            const int added = static_cast<int>(b->modifiers.size()) - 1;
             rebuildCards();
+            setFocusTarget(order, added);
             emit changed();
         });
         connect(card, &BlockCard::modifierRemoveRequested, this, [this, here](int index) {
@@ -300,6 +354,19 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
                 if (!b || index < 0 || index >= static_cast<int>(b->modifiers.size()))
                     return;
                 b->modifiers.erase(b->modifiers.begin() + index);
+                const int order = preorderOfPath(here);
+                if (focusBlock_ == order) {
+                    if (focusModifier_ == index)
+                        setFocusTarget(-1, -1);
+                    else if (focusModifier_ > index)
+                        setFocusTarget(order, focusModifier_ - 1);
+                }
+                if (pickBlock_ == order) {
+                    if (pickModifier_ == index)
+                        setPickTarget(-1, -1);
+                    else if (pickModifier_ > index)
+                        pickModifier_ -= 1;
+                }
                 rebuildCards();
                 emit changed();
             });
@@ -365,6 +432,8 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
 }
 
 void GeometryView::rebuildCards() {
+    rebuilding_ = true;
+    QTimer::singleShot(0, this, [this] { rebuilding_ = false; });
     cardOrder_.clear();
     const int scrollValue = scroll_->verticalScrollBar()->value();
 
@@ -397,8 +466,77 @@ void GeometryView::rebuildCards() {
         scroll->verticalScrollBar()->setValue(scrollValue);
     });
     applySelectionInfos();
+    if (pickBlock_ >= 0 && pickBlock_ < static_cast<int>(cardOrder_.size()) && cardOrder_[static_cast<std::size_t>(pickBlock_)])
+        cardOrder_[static_cast<std::size_t>(pickBlock_)]->setPickActive(pickModifier_, true);
 }
 
+int GeometryView::preorderOfPath(const std::vector<int>& path) const {
+    int counter = 0;
+    return path.empty() ? -1 : preorderOf(document_.blocks, path, 0, counter);
+}
+
+cad::Block* GeometryView::blockByPreorder(int target) {
+    int counter = 0;
+    return byPreorder(document_.blocks, target, counter);
+}
+
+void GeometryView::setFocusTarget(int block, int modifier) {
+    if (modifier < 0)
+        block = -1;
+    if (block == focusBlock_ && modifier == focusModifier_)
+        return;
+    focusBlock_ = block;
+    focusModifier_ = modifier;
+    if (pickBlock_ >= 0 && (pickBlock_ != block || pickModifier_ != modifier))
+        setPickTarget(-1, -1);
+    emit focusChanged(focusBlock_, focusModifier_);
+}
+
+void GeometryView::setPickTarget(int block, int modifier) {
+    const bool wasActive = pickBlock_ >= 0;
+    if (!wasActive && block < 0)
+        return;
+    if (wasActive && pickBlock_ < static_cast<int>(cardOrder_.size()) && cardOrder_[static_cast<std::size_t>(pickBlock_)])
+        cardOrder_[static_cast<std::size_t>(pickBlock_)]->setPickActive(pickModifier_, false);
+    pickBlock_ = block;
+    pickModifier_ = block < 0 ? -1 : modifier;
+    if (pickBlock_ >= 0 && pickBlock_ < static_cast<int>(cardOrder_.size()) && cardOrder_[static_cast<std::size_t>(pickBlock_)])
+        cardOrder_[static_cast<std::size_t>(pickBlock_)]->setPickActive(pickModifier_, true);
+    if (wasActive != (pickBlock_ >= 0))
+        emit pickModeChanged(pickBlock_ >= 0);
+}
+
+bool GeometryView::pickTarget(int& block, int& modifier, cad::SelectionKind& kind) const {
+    if (pickBlock_ < 0)
+        return false;
+    int counter = 0;
+    const cad::Block* b = byPreorder(const_cast<std::vector<cad::Block>&>(document_.blocks), pickBlock_, counter);
+    if (!b || pickModifier_ < 0 || pickModifier_ >= static_cast<int>(b->modifiers.size()))
+        return false;
+    block = pickBlock_;
+    modifier = pickModifier_;
+    kind = b->modifiers[static_cast<std::size_t>(pickModifier_)].selection.kind;
+    return true;
+}
+
+bool GeometryView::togglePickedElement(int element) {
+    int block = 0, modifier = 0;
+    cad::SelectionKind kind;
+    if (element < 0 || !pickTarget(block, modifier, kind))
+        return false;
+    cad::Block* b = blockByPreorder(block);
+    if (!b)
+        return false;
+    auto& indices = b->modifiers[static_cast<std::size_t>(modifier)].selection.indices;
+    const auto found = std::find(indices.begin(), indices.end(), element);
+    if (found == indices.end())
+        indices.push_back(element);
+    else
+        indices.erase(found);
+    rebuildCards();
+    emit changed();
+    return true;
+}
 
 int GeometryView::infoCount(const std::vector<int>& path, int modifier) const {
     int counter = 0;
@@ -414,6 +552,42 @@ void GeometryView::setSelectionInfos(const std::vector<cad::SelectionInfo>& info
     applySelectionInfos();
 }
 
+namespace {
+
+QString formatNumber(double v) {
+    if (std::abs(v) < 5e-7)
+        v = 0.0;
+    return QString::number(v, 'g', 4);
+}
+
+QString formatVector(const double (&v)[3]) {
+    return QStringLiteral("(%1, %2, %3)").arg(formatNumber(v[0]), formatNumber(v[1]), formatNumber(v[2]));
+}
+
+}  // namespace
+
+QString GeometryView::describeElement(const cad::ElementInfo& element) {
+    const char* kindKey = element.kind == cad::SelectionKind::Vertex ? "card.selection.vertex"
+                          : element.kind == cad::SelectionKind::Edge ? "card.selection.edge"
+                                                                     : "card.selection.face";
+    const QString separator = QStringLiteral(" \u00B7 ");
+    const QString head = QStringLiteral("%1 %2 / %3").arg(translate(kindKey)).arg(element.index + 1).arg(element.count);
+    if (!element.valid)
+        return head + separator + translate("selection.info.outOfRange");
+    switch (element.kind) {
+    case cad::SelectionKind::Vertex:
+        return head + separator + translate("selection.info.position", {formatVector(element.center)});
+    case cad::SelectionKind::Edge:
+        return head + separator + translate("selection.info.middle", {formatVector(element.center)}) + separator +
+               translate("selection.info.length", {formatNumber(element.length)});
+    case cad::SelectionKind::Face:
+        return head + separator + translate("selection.info.points", {QString::number(element.vertexCount)}) +
+               separator + translate("selection.info.center", {formatVector(element.center)}) + separator +
+               translate("selection.info.normal", {formatVector(element.normal)});
+    }
+    return head;
+}
+
 void GeometryView::applySelectionInfos() {
     for (std::size_t c = 0; c < cardOrder_.size(); ++c) {
         if (!cardOrder_[c])
@@ -421,8 +595,12 @@ void GeometryView::applySelectionInfos() {
         for (auto it = selectionInfos_.lower_bound({static_cast<int>(c), 0});
              it != selectionInfos_.end() && it->first.first == static_cast<int>(c); ++it) {
             QStringList texts;
-            for (const std::string& text : it->second.texts)
-                texts << QString::fromStdString(text);
+            if (it->second.elements.empty())
+                for (const std::string& text : it->second.texts)
+                    texts << QString::fromStdString(text);
+            else
+                for (const cad::ElementInfo& element : it->second.elements)
+                    texts << describeElement(element);
             cardOrder_[c]->setSelectionInfo(it->second.modifier, texts);
         }
     }

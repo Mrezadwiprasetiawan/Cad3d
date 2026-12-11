@@ -2,6 +2,7 @@
 
 #include <ui/Session.h>
 
+#include <QPointF>
 #include <QString>
 
 #include <functional>
@@ -53,6 +54,7 @@ protected:
 
 private:
     void showResult();
+    void pickAt(const QPointF& position);
     void retranslate();
     void bakeBlock(int block);
     void updateTitle();

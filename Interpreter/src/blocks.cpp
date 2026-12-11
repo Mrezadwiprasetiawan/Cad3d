@@ -81,9 +81,6 @@ std::vector<BlockType> createTypes() {
     }
     {
         std::vector<ParamDesc> p;
-        const double size[3] = {10, 10, 0};
-        triple(p, "Ukuran", kShapeGroup, "size", kXyz, ParamKind::Float, size, kMinSize, kMaxSize);
-        p.pop_back();
         types.push_back(make("rectangle", "Persegi Panjang", BlockCategory::Basic, std::move(p), 0,
                              &rectangleMesh));
     }
@@ -101,8 +98,6 @@ std::vector<BlockType> createTypes() {
     }
     {
         std::vector<ParamDesc> p;
-        const double size[3] = {10, 10, 10};
-        triple(p, "Ukuran", kShapeGroup, "size", kXyz, ParamKind::Float, size, kMinSize, kMaxSize);
         types.push_back(make("cube", "Kubus", BlockCategory::Advanced, std::move(p), 5, &cubeMesh));
     }
     {

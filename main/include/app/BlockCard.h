@@ -3,6 +3,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <QPointer>
+
 #include <functional>
 #include <vector>
 
@@ -28,6 +30,8 @@ public:
 
     bool isCollapsed() const { return collapsed_; }
     void setSelectionInfo(int modifier, const QStringList& texts);
+    int modifierOf(const QWidget* widget) const;
+    void setPickActive(int modifier, bool active);
 
 signals:
     void valueEdited(int param, double value);
@@ -43,9 +47,12 @@ signals:
     void modifierElementAdded(int modifier);
     void modifierElementRemoved(int modifier, int element);
     void modifierElementStepped(int modifier, int element, int delta);
+    void modifierFocused(int modifier);
+    void modifierPickToggled(int modifier, bool active);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     void setCollapsed(bool collapsed);
@@ -63,6 +70,8 @@ private:
     QToolButton* toggle_ = nullptr;
     bool collapsed_ = false;
     QString scope_;
+    std::vector<QPointer<QWidget>> entries_;
+    std::vector<QPointer<QToolButton>> pickButtons_;
     std::vector<ui::View*> selectionLists_;
     std::vector<int> selectionSizes_;
     std::vector<QStringList> selectionTexts_;

@@ -1,4 +1,5 @@
 #include <app/DebugBar.h>
+#include <app/FontSettings.h>
 #include <app/GeometryView.h>
 #include <app/Language.h>
 #include <app/ProjectController.h>
@@ -128,6 +129,8 @@ void captureScreens(ui::SessionHost& host, app::MainSession* session, const QStr
         session->geometryView()->setDocument(doc);
     });
     QTimer::singleShot(8800, &host, [save] { save(QStringLiteral("main-selection.png")); });
+    QTimer::singleShot(8830, &host, [session] { session->viewport()->setHighlightFocus(0, 0); });
+    QTimer::singleShot(8950, &host, [save] { save(QStringLiteral("main-selection-focus.png")); });
     QTimer::singleShot(9000, &host, [session] {
         cad::Document doc;
         cad::Block cube = cad::makeBlock("cube");
@@ -206,6 +209,7 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("Cad3D"));
     ui::Theme::apply(app);
+    app::FontSettings::instance().initialize();
 
     ui::SessionHost host;
     host.setWindowTitle(QStringLiteral("Cad3D"));

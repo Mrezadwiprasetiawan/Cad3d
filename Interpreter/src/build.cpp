@@ -197,15 +197,25 @@ struct Builder {
             const std::string prefix = blockName(index, *type) + "Modifier " + modifierType->label + ": ";
             const Selection& selection = modifier.selection;
             ensureFaces(part.mesh);
-            SelectionInfo info{index, static_cast<int>(m), elementCount(part.mesh, selection.kind), {}};
+            if (index == options.pickBlock && static_cast<int>(m) == options.pickModifier) {
+                result.pick.valid = true;
+                result.pick.kind = selection.kind;
+                result.pick.mesh = part.mesh;
+                const Mat4 world = multiply(parentWorld, composeTransform(view));
+                for (int k = 0; k < 16; ++k)
+                    result.pick.transform[k] = static_cast<float>(world[static_cast<std::size_t>(k)]);
+            }
+            SelectionInfo info{index, static_cast<int>(m), elementCount(part.mesh, selection.kind), {}, {}};
             if (selection.indices.empty()) {
                 result.diagnostics.push_back({Severity::Warning, index, prefix + "belum ada elemen terpilih"});
                 infos.push_back(std::move(info));
                 continue;
             }
             if (!selectionInRange(part.mesh, selection)) {
-                for (const int element : selection.indices)
+                for (const int element : selection.indices) {
                     info.texts.push_back(describeElement(part.mesh, selection.kind, element));
+                    info.elements.push_back(describeElementData(part.mesh, selection.kind, element));
+                }
                 infos.push_back(std::move(info));
                 result.diagnostics.push_back({Severity::Error, index, prefix + "ada elemen di luar jangkauan"});
                 failed = true;
@@ -221,7 +231,9 @@ struct Builder {
             ensureFaces(part.mesh);
             for (const int element : selection.indices) {
                 info.texts.push_back(describeElement(part.mesh, selection.kind, element));
+                info.elements.push_back(describeElementData(part.mesh, selection.kind, element));
                 Highlight h = makeHighlight(part.mesh, selection.kind, element);
+                h.modifier = static_cast<int>(m);
                 if (!h.positions.empty())
                     part.highlights.push_back(std::move(h));
             }

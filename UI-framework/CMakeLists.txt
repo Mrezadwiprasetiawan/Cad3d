@@ -4,6 +4,7 @@ set(CMAKE_AUTOMOC ON)
 
 add_library(ui-framework STATIC
     include/ui/Theme.h
+    include/ui/FontStyle.h
     include/ui/ProgressIndicator.h
     include/ui/View.h
     include/ui/NumberField.h
@@ -12,6 +13,7 @@ add_library(ui-framework STATIC
     include/ui/Session.h
     include/ui/SessionHost.h
     src/Theme.cpp
+    src/FontStyle.cpp
     src/ProgressIndicator.cpp
     src/View.cpp
     src/NumberField.cpp

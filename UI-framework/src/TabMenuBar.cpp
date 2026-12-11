@@ -1,4 +1,6 @@
 #include <ui/TabMenuBar.h>
+
+#include <ui/FontStyle.h>
 #include <ui/Theme.h>
 
 #include <QApplication>
@@ -41,11 +43,7 @@ protected:
 
 QLabel* makeHeading(const QString& text, QWidget* parent) {
     auto* label = new QLabel(text.toUpper(), parent);
-    QFont font = label->font();
-    font.setBold(true);
-    font.setPointSizeF(font.pointSizeF() * 0.85);
-    font.setLetterSpacing(QFont::PercentageSpacing, 105);
-    label->setFont(font);
+    applyFontStyle(label, {0.85, true, false, 105});
     QPalette palette = label->palette();
     palette.setColor(QPalette::WindowText, Theme::current().textMuted);
     label->setPalette(palette);
@@ -175,9 +173,7 @@ void TabMenuBar::buildPanel(int tab) {
 
         if (group.items.isEmpty()) {
             auto* empty = new QLabel(group.emptyText.isEmpty() ? QStringLiteral("Kosong") : group.emptyText, panel);
-            QFont font = empty->font();
-            font.setItalic(true);
-            empty->setFont(font);
+            applyFontStyle(empty, {1.0, false, true, 100});
             QPalette palette = empty->palette();
             palette.setColor(QPalette::WindowText, t.textMuted);
             empty->setPalette(palette);

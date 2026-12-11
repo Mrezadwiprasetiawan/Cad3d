@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QAction>
 #include <QKeyEvent>
+#include <QCheckBox>
 #include <QLabel>
 #include <QMenu>
 #include <QToolButton>
@@ -70,6 +71,106 @@ void testAddAndEdit() {
     first->selectAll();
     key(first, Qt::Key_A, "a");
     CHECK(first->text() != "a" && !first->text().contains('a'));
+}
+
+void testUniformFields() {
+    app::GeometryView view;
+    view.resize(600, 600);
+    view.show();
+    view.addBlock(QStringLiteral("cube"));
+    flush();
+
+    const auto toggles = view.findChildren<QCheckBox*>(QStringLiteral("uniformToggle"));
+    const auto alls = view.findChildren<ui::NumberField*>(QStringLiteral("uniformField"));
+    CHECK(toggles.size() == 2 && alls.size() == 2);
+    CHECK(!alls[1]->isEnabled());
+
+    const cad::BlockType* cube = cad::findBlockType("cube");
+    const int sx = cad::paramIndex(*cube, "scale.x");
+    const auto fields = view.findChildren<ui::NumberField*>();
+    int scaleXField = -1;
+    for (int i = 0; i < fields.size(); ++i)
+        if (fields[i] == alls[1]) scaleXField = i - 3;
+    CHECK(scaleXField >= 0 && fields[scaleXField]->isEnabled());
+
+    toggles[1]->setChecked(true);
+    CHECK(alls[1]->isEnabled());
+    for (int a = 0; a < 3; ++a)
+        CHECK(!fields[scaleXField + a]->isEnabled());
+
+    alls[1]->setFocus();
+    alls[1]->selectAll();
+    key(alls[1], Qt::Key_3, "3");
+    key(alls[1], Qt::Key_Return);
+    const auto& values = view.document().blocks[0].values;
+    CHECK(values[static_cast<std::size_t>(sx)] == 3.0 && values[static_cast<std::size_t>(sx + 1)] == 3.0 &&
+          values[static_cast<std::size_t>(sx + 2)] == 3.0);
+    CHECK(fields[scaleXField + 2]->value() == 3.0);
+
+    toggles[1]->setChecked(false);
+    CHECK(!alls[1]->isEnabled());
+    for (int a = 0; a < 3; ++a)
+        CHECK(fields[scaleXField + a]->isEnabled());
+}
+
+void testFocusAndPick() {
+    app::GeometryView view;
+    view.resize(600, 800);
+    view.show();
+    view.addBlock(QStringLiteral("cube"));
+    flush();
+
+    int focusBlock = -2, focusModifier = -2, focusEvents = 0, pickEvents = 0;
+    bool pickMode = false;
+    QObject::connect(&view, &app::GeometryView::focusChanged, [&](int block, int modifier) {
+        focusBlock = block;
+        focusModifier = modifier;
+        ++focusEvents;
+    });
+    QObject::connect(&view, &app::GeometryView::pickModeChanged, [&](bool on) {
+        pickMode = on;
+        ++pickEvents;
+    });
+
+    auto addModifier = [&](const QString& label) {
+        auto* button = view.findChild<QToolButton*>(QStringLiteral("addModifier"));
+        for (QAction* action : button->menu()->actions())
+            if (action->text() == label)
+                action->trigger();
+        flush();
+    };
+    addModifier(QStringLiteral("Geser"));
+    CHECK(focusBlock == 0 && focusModifier == 0);
+    CHECK(view.focusBlock() == 0 && view.focusModifier() == 0);
+
+    int block = 0, modifier = 0;
+    cad::SelectionKind kind = cad::SelectionKind::Face;
+    CHECK(!view.pickTarget(block, modifier, kind));
+
+    auto* toggle = view.findChild<QToolButton*>(QStringLiteral("pickToggle"));
+    CHECK(toggle && !toggle->isChecked());
+    toggle->setChecked(true);
+    CHECK(pickMode && pickEvents == 1);
+    CHECK(view.pickTarget(block, modifier, kind) && block == 0 && modifier == 0 && kind == cad::SelectionKind::Vertex);
+
+    CHECK(view.togglePickedElement(3));
+    flush();
+    CHECK(view.document().blocks[0].modifiers[0].selection.indices == (std::vector<int>{0, 3}));
+    CHECK(view.findChild<QToolButton*>(QStringLiteral("pickToggle"))->isChecked());
+    CHECK(view.togglePickedElement(0));
+    flush();
+    CHECK(view.document().blocks[0].modifiers[0].selection.indices == std::vector<int>{3});
+    CHECK(!view.togglePickedElement(-1));
+
+    addModifier(QStringLiteral("Geser"));
+    CHECK(focusModifier == 1 && !pickMode && pickEvents == 2);
+    CHECK(!view.pickTarget(block, modifier, kind));
+    CHECK(!view.findChildren<QToolButton*>(QStringLiteral("pickToggle")).first()->isChecked());
+
+    view.findChildren<QToolButton*>(QStringLiteral("removeModifier")).last()->click();
+    flush();
+    CHECK(focusBlock == -1 && focusModifier == -1);
+    CHECK(focusEvents >= 3);
 }
 
 void testRemove() {
@@ -301,9 +402,28 @@ void testSelections() {
     const cad::Selection& selection = view.document().blocks[0].modifiers[0].selection;
     CHECK(selection.kind == cad::SelectionKind::Vertex && selection.indices == std::vector<int>{0});
 
-    view.setSelectionInfos({{0, 0, 8, {"Titik 1 / 8 contoh"}}});
+    view.setSelectionInfos({{0, 0, 8, {"Titik 1 / 8 contoh"}, {}}});
     auto* info = view.findChild<QLabel*>(QStringLiteral("selectionInfo"));
     CHECK(info && info->text() == QStringLiteral("Titik 1 / 8 contoh"));
+
+    cad::ElementInfo face;
+    face.kind = cad::SelectionKind::Face;
+    face.index = 1;
+    face.count = 10;
+    face.valid = true;
+    face.vertexCount = 4;
+    face.center[2] = 5;
+    face.normal[2] = 1;
+    view.setSelectionInfos({{0, 0, 8, {"x"}, {face}}});
+    info = view.findChild<QLabel*>(QStringLiteral("selectionInfo"));
+    CHECK(info && info->text() == QStringLiteral("Wajah 2 / 10 \u00B7 4 titik \u00B7 pusat (0, 0, 5) \u00B7 normal (0, 0, 1)"));
+    app::Language::instance().install(app::Language::prepare(app::Language::directory(), QStringLiteral("en")));
+    flush();
+    info = view.findChild<QLabel*>(QStringLiteral("selectionInfo"));
+    CHECK(info && info->text() == QStringLiteral("Face 2 / 10 \u00B7 4 points \u00B7 center (0, 0, 5) \u00B7 normal (0, 0, 1)"));
+    app::Language::instance().install(app::Language::prepare(app::Language::directory(), QStringLiteral("id")));
+    flush();
+    view.setSelectionInfos({{0, 0, 8, {"Titik 1 / 8 contoh"}, {}}});
 
     int changes = 0;
     QObject::connect(&view, &app::GeometryView::changed, [&] { ++changes; });
@@ -403,6 +523,8 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     app::Language::instance().install(app::Language::prepare(app::Language::directory(), QStringLiteral("id")));
     testAddAndEdit();
+    testUniformFields();
+    testFocusAndPick();
     testRemove();
     testChildren();
     testModifiers();

@@ -35,6 +35,11 @@ public:
     void setScene(const cad::Scene& scene);
     void frameScene();
 
+    void setHighlightFocus(int block, int modifier);
+    void setPickMode(bool on);
+    bool pickMode() const { return pickMode_; }
+    const QMatrix4x4& viewProjection() const { return viewProjection_; }
+
     void setOptions(const ViewportOptions& options);
     const ViewportOptions& options() const { return options_; }
 
@@ -43,6 +48,7 @@ public:
 
 signals:
     void cameraChanged();
+    void clicked(const QPointF& position);
 
 protected:
     bool event(QEvent* event) override;
@@ -50,6 +56,7 @@ protected:
     void paintGL() override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
@@ -79,6 +86,11 @@ private:
     bool framed_ = false;
     bool glFailed_ = false;
     QPointF lastPos_;
+    QPointF pressPos_;
+    bool dragged_ = false;
+    bool pickMode_ = false;
+    int focusBlock_ = -1;
+    int focusModifier_ = -1;
     QMatrix4x4 viewProjection_;
 
     QOpenGLFunctions_3_3_Core gl_;

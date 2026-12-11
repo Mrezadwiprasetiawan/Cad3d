@@ -497,8 +497,12 @@ void Viewport::drawSelections(QPainter& painter) {
     };
 
     for (const cad::Part& part : scene_.parts) {
+        if (part.block != focusBlock_)
+            continue;
         const QMatrix4x4 model = columnMajor(part.transform);
         for (const cad::Highlight& h : part.highlights) {
+            if (h.modifier != focusModifier_)
+                continue;
             const std::vector<float>& p = h.positions;
             QPointF a, b, c;
             if (h.kind == cad::SelectionKind::Face) {
@@ -603,12 +607,38 @@ void Viewport::drawCameraScale(QPainter& painter) {
 
 void Viewport::mousePressEvent(QMouseEvent* event) {
     lastPos_ = event->position();
+    pressPos_ = lastPos_;
+    dragged_ = false;
     event->accept();
+}
+
+void Viewport::mouseReleaseEvent(QMouseEvent* event) {
+    const QPointF travel = event->position() - pressPos_;
+    if (event->button() == Qt::LeftButton && !dragged_ && !(event->modifiers() & Qt::ShiftModifier) &&
+        std::abs(travel.x()) + std::abs(travel.y()) < 4.0)
+        emit clicked(event->position());
+    event->accept();
+}
+
+void Viewport::setHighlightFocus(int block, int modifier) {
+    if (focusBlock_ == block && focusModifier_ == modifier)
+        return;
+    focusBlock_ = block;
+    focusModifier_ = modifier;
+    update();
+}
+
+void Viewport::setPickMode(bool on) {
+    pickMode_ = on;
+    setCursor(on ? Qt::CrossCursor : Qt::ArrowCursor);
 }
 
 void Viewport::mouseMoveEvent(QMouseEvent* event) {
     const QPointF delta = event->position() - lastPos_;
     lastPos_ = event->position();
+    const QPointF travel = event->position() - pressPos_;
+    if (std::abs(travel.x()) + std::abs(travel.y()) >= 4.0)
+        dragged_ = true;
 
     const bool panning = (event->buttons() & (Qt::RightButton | Qt::MiddleButton)) ||
                          ((event->buttons() & Qt::LeftButton) && (event->modifiers() & Qt::ShiftModifier));

@@ -266,7 +266,7 @@ void testDiagnostics() {
     shortValues.values.pop_back();
     doc.blocks.push_back(shortValues);
     cad::Block outOfRange = cad::makeBlock("cube");
-    cad::setParam(outOfRange, "size.x", 0);
+    cad::setParam(outOfRange, "scale.x", 0);
     cad::setParam(outOfRange, "scale.y", -1);
     doc.blocks.push_back(outOfRange);
 
@@ -279,7 +279,7 @@ void testDiagnostics() {
     CHECK(r.diagnostics[1].block == 2);
     CHECK(r.diagnostics[2].block == 3 && r.diagnostics[3].block == 3);
     CHECK(r.diagnostics[2].message.find("Block 4") != std::string::npos);
-    CHECK(r.diagnostics[2].message.find("Ukuran X") != std::string::npos);
+    CHECK(r.diagnostics[2].message.find("Skala X") != std::string::npos);
 
     cad::Document nan = single("cube");
     nan.blocks[0].values[0] = std::nan("");
@@ -339,7 +339,7 @@ void testChildren() {
     CHECK(near(r.scene.parts[3].transform[12], 0));
 
     cad::Document bad = doc;
-    bad.blocks[0].values[0] = -5;
+    cad::setParam(bad.blocks[0], "scale.x", -5);
     const auto e = cad::build(bad);
     CHECK(!e.ok());
     CHECK(e.diagnostics.size() == 1);
@@ -348,7 +348,7 @@ void testChildren() {
     CHECK(e.scene.parts[0].block == 3);
 
     cad::Document badChild = doc;
-    badChild.blocks[0].children[0].values[0] = -5;
+    cad::setParam(badChild.blocks[0].children[0], "scale.x", -5);
     const auto c = cad::build(badChild);
     CHECK(!c.ok());
     CHECK(c.diagnostics[0].block == 1);

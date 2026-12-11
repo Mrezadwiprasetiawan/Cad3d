@@ -10,6 +10,7 @@ namespace cad {
 namespace {
 
 constexpr double kTwoPi = 2.0 * std::numbers::pi;
+constexpr double kUnitSize = 10.0;
 
 void addVertex(Mesh& m, double x, double y, double z) {
     m.positions.push_back(static_cast<float>(x));
@@ -64,9 +65,9 @@ std::string triangleWarning(const ParamView& p) {
     return {};
 }
 
-Mesh rectangleMesh(const ParamView& p) {
-    const double hx = p.number("size.x") * 0.5;
-    const double hy = p.number("size.y") * 0.5;
+Mesh rectangleMesh(const ParamView&) {
+    const double hx = kUnitSize * 0.5;
+    const double hy = kUnitSize * 0.5;
     Mesh m;
     addVertex(m, -hx, -hy, 0);
     addVertex(m, hx, -hy, 0);
@@ -84,10 +85,10 @@ Mesh circleMesh(const ParamView& p) {
     return disc(p.number("radius"), p.integer("segments"));
 }
 
-Mesh cubeMesh(const ParamView& p) {
-    const double hx = p.number("size.x") * 0.5;
-    const double hy = p.number("size.y") * 0.5;
-    const double hz = p.number("size.z") * 0.5;
+Mesh cubeMesh(const ParamView&) {
+    const double hx = kUnitSize * 0.5;
+    const double hy = kUnitSize * 0.5;
+    const double hz = kUnitSize * 0.5;
     Mesh m;
     addVertex(m, -hx, -hy, -hz);
     addVertex(m, hx, -hy, -hz);

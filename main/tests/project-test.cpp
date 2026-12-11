@@ -199,7 +199,7 @@ void testController() {
 
     cad::Document invalid;
     cad::Block cube = cad::makeBlock("cube");
-    cube.values[0] = -1;
+    cad::setParam(cube, "scale.x", -1);
     invalid.blocks.push_back(cube);
     view3.setDocument(invalid);
     CHECK(!controller3.exportObj(dir.filePath("salah.obj"), &error));

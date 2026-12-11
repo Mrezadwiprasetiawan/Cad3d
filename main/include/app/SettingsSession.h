@@ -2,11 +2,17 @@
 
 #include <ui/Session.h>
 
+#include <QStringList>
+
+#include <functional>
+
 class QLabel;
+class QLineEdit;
 class QToolButton;
 
 namespace ui {
 class ChoiceField;
+class NumberField;
 }
 
 namespace app {
@@ -18,11 +24,18 @@ public:
     explicit SettingsSession(QObject* parent = nullptr);
 
     ui::ChoiceField* languageChoice() const { return languageChoice_; }
+    QLineEdit* fontPathField() const { return fontPath_; }
+    ui::NumberField* fontSizeField() const { return fontSize_; }
     void goBack() { finish(); }
+    // Dipakai uji; dialog pemilih berkas diganti bila diset.
+    void setFontChooser(std::function<QString()> chooser) { fontChooser_ = std::move(chooser); }
 
 private:
     void retranslate();
     void refreshLanguages();
+    void refreshFont();
+    void commitFontPath();
+    void browseFont();
 
     QToolButton* back_;
     QLabel* title_;
@@ -30,6 +43,19 @@ private:
     QLabel* languageHint_;
     ui::ChoiceField* languageChoice_;
     QStringList languageIds_;
+
+    QLabel* fontTitle_;
+    QLabel* fontHint_;
+    QLabel* fontPathCaption_;
+    QLabel* fontSizeCaption_;
+    QLabel* fontStatus_;
+    QLineEdit* fontPath_;
+    QToolButton* fontBrowse_;
+    QToolButton* fontReset_;
+    ui::NumberField* fontSize_;
+    bool fontRefreshing_ = false;
+    bool fontError_ = false;
+    std::function<QString()> fontChooser_;
 };
 
 }  // namespace app

@@ -123,13 +123,16 @@ bool selectionInRange(const Mesh& mesh, const Selection& selection) {
     return true;
 }
 
-std::string describeElement(const Mesh& mesh, SelectionKind kind, int index) {
-    const int count = elementCount(mesh, kind);
-    const std::string label(selectionKindLabel(kind));
-    const std::string head = label + " " + std::to_string(index + 1) + " / " + std::to_string(count);
+ElementInfo describeElementData(const Mesh& mesh, SelectionKind kind, int index) {
+    ElementInfo info;
+    info.kind = kind;
+    info.index = index;
+    info.count = elementCount(mesh, kind);
     const std::vector<uint32_t> verts = elementVertices(mesh, kind, index);
+    info.vertexCount = static_cast<int>(verts.size());
     if (verts.empty())
-        return head + " \u00B7 di luar jangkauan";
+        return info;
+    info.valid = true;
 
     Vec center;
     for (const uint32_t v : verts) {
@@ -138,17 +141,15 @@ std::string describeElement(const Mesh& mesh, SelectionKind kind, int index) {
     }
     const double inv = 1.0 / static_cast<double>(verts.size());
     center = {center.x * inv, center.y * inv, center.z * inv};
+    info.center[0] = center.x;
+    info.center[1] = center.y;
+    info.center[2] = center.z;
 
-    switch (kind) {
-    case SelectionKind::Vertex:
-        return head + " \u00B7 posisi " + vecText(center);
-    case SelectionKind::Edge: {
+    if (kind == SelectionKind::Edge) {
         const Vec a = at(mesh, verts[0]), b = at(mesh, verts[1]);
-        const double length =
+        info.length =
             std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
-        return head + " \u00B7 tengah " + vecText(center) + " \u00B7 panjang " + number(length);
-    }
-    case SelectionKind::Face: {
+    } else if (kind == SelectionKind::Face) {
         Vec n;
         for (std::size_t i = 0; i < verts.size(); ++i) {
             const Vec p = at(mesh, verts[i]), q = at(mesh, verts[(i + 1) % verts.size()]);
@@ -159,9 +160,28 @@ std::string describeElement(const Mesh& mesh, SelectionKind kind, int index) {
         const double len = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
         if (len > 0)
             n = {n.x / len, n.y / len, n.z / len};
-        return head + " \u00B7 " + std::to_string(verts.size()) + " titik \u00B7 pusat " + vecText(center) +
-               " \u00B7 normal " + vecText(n);
+        info.normal[0] = n.x;
+        info.normal[1] = n.y;
+        info.normal[2] = n.z;
     }
+    return info;
+}
+
+std::string describeElement(const Mesh& mesh, SelectionKind kind, int index) {
+    const ElementInfo info = describeElementData(mesh, kind, index);
+    const std::string head = std::string(selectionKindLabel(kind)) + " " + std::to_string(index + 1) + " / " +
+                             std::to_string(info.count);
+    if (!info.valid)
+        return head + " \u00B7 di luar jangkauan";
+    const Vec center{info.center[0], info.center[1], info.center[2]};
+    switch (kind) {
+    case SelectionKind::Vertex:
+        return head + " \u00B7 posisi " + vecText(center);
+    case SelectionKind::Edge:
+        return head + " \u00B7 tengah " + vecText(center) + " \u00B7 panjang " + number(info.length);
+    case SelectionKind::Face:
+        return head + " \u00B7 " + std::to_string(info.vertexCount) + " titik \u00B7 pusat " + vecText(center) +
+               " \u00B7 normal " + vecText({info.normal[0], info.normal[1], info.normal[2]});
     }
     return head;
 }

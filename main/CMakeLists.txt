@@ -9,24 +9,28 @@ add_library(cad-app STATIC
     include/app/ProjectFile.h
     include/app/BlockCard.h
     include/app/Evaluator.h
+    include/app/FontSettings.h
     include/app/GeometryView.h
     include/app/Language.h
     include/app/LoadingSession.h
     include/app/MainSession.h
     include/app/SettingsSession.h
     include/app/Viewport.h
+    include/app/Picking.h
     src/Camera.cpp
     src/DebugBar.cpp
     src/ProjectController.cpp
     src/ProjectFile.cpp
     src/BlockCard.cpp
     src/Evaluator.cpp
+    src/FontSettings.cpp
     src/GeometryView.cpp
     src/Language.cpp
     src/LoadingSession.cpp
     src/MainSession.cpp
     src/SettingsSession.cpp
     src/Viewport.cpp
+    src/Picking.cpp
 )
 target_include_directories(cad-app PUBLIC include)
 target_link_libraries(cad-app
@@ -62,6 +66,12 @@ target_link_libraries(main-session-test PRIVATE cad-app cad-warnings)
 add_executable(debug-bar-test tests/debug-bar-test.cpp)
 target_link_libraries(debug-bar-test PRIVATE cad-app cad-warnings)
 
+add_executable(font-settings-test tests/font-settings-test.cpp)
+target_link_libraries(font-settings-test PRIVATE cad-app cad-warnings)
+
+add_executable(picking-test tests/picking-test.cpp)
+target_link_libraries(picking-test PRIVATE cad-app cad-warnings)
+
 add_executable(language-app-test tests/language-app-test.cpp)
 target_link_libraries(language-app-test PRIVATE cad-app cad-warnings)
 
@@ -75,5 +85,7 @@ add_test(NAME debug-bar-test COMMAND debug-bar-test)
 add_test(NAME project-test COMMAND project-test)
 add_test(NAME main-session-test COMMAND main-session-test)
 add_test(NAME language-app-test COMMAND language-app-test)
-set_tests_properties(test-ui-grab camera-test session-test evaluator-test geometry-view-test debug-bar-test project-test main-session-test language-app-test PROPERTIES
+add_test(NAME font-settings-test COMMAND font-settings-test)
+add_test(NAME picking-test COMMAND picking-test)
+set_tests_properties(test-ui-grab camera-test session-test evaluator-test geometry-view-test debug-bar-test project-test main-session-test language-app-test font-settings-test picking-test PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;CAD3D_LANG_DIR=${LANGUAGE_DATA_DIR};XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/testconfig")

@@ -37,7 +37,19 @@ struct Modifier {
 
 struct Highlight {
     SelectionKind kind = SelectionKind::Face;
+    int modifier = -1;
     std::vector<float> positions;
+};
+
+struct ElementInfo {
+    SelectionKind kind = SelectionKind::Face;
+    int index = 0;
+    int count = 0;
+    bool valid = false;
+    int vertexCount = 0;
+    double center[3] = {0, 0, 0};
+    double normal[3] = {0, 0, 0};
+    double length = 0;
 };
 
 struct SelectionInfo {
@@ -45,6 +57,7 @@ struct SelectionInfo {
     int modifier = -1;
     int count = 0;
     std::vector<std::string> texts;
+    std::vector<ElementInfo> elements;
 };
 
 struct Part {
@@ -74,12 +87,25 @@ struct Diagnostic {
 
 struct EvalOptions {
     const std::atomic<bool>* cancel = nullptr;
+    int pickBlock = -1;
+    int pickModifier = -1;
+};
+
+struct PickInput {
+    bool valid = false;
+    SelectionKind kind = SelectionKind::Face;
+    Mesh mesh;
+    float transform[16] = {1, 0, 0, 0,
+                           0, 1, 0, 0,
+                           0, 0, 1, 0,
+                           0, 0, 0, 1};
 };
 
 struct EvalResult {
     Scene scene;
     std::vector<Diagnostic> diagnostics;
     std::vector<SelectionInfo> selections;
+    PickInput pick;
 
     bool ok() const {
         for (const auto& d : diagnostics)
