@@ -55,7 +55,8 @@ void mute(QWidget* widget) {
 }  // namespace
 
 BlockCard::BlockCard(const cad::BlockType& type, const cad::Block& block, int number,
-                     const std::vector<cad::LibraryMesh>& library, QWidget* parent)
+                     const std::vector<cad::LibraryMesh>& library, const std::vector<MergeTarget>& targets,
+                     QWidget* parent)
     : ui::View(Orientation::Vertical, parent), collapsed_(block.collapsed) {
     setSpacing(6);
 
@@ -130,6 +131,24 @@ BlockCard::BlockCard(const cad::BlockType& type, const cad::Block& block, int nu
     header->add(bake);
     connect(bake, &QToolButton::clicked, this, &BlockCard::bakeRequested);
 
+    auto* duplicate = new QToolButton;
+    duplicate->setObjectName(QStringLiteral("duplicate"));
+    duplicate->setText(QStringLiteral("\u2750"));
+    duplicate->setToolTip(translate("card.duplicate.tooltip"));
+    duplicate->setAutoRaise(true);
+    duplicate->setCursor(Qt::PointingHandCursor);
+    header->add(duplicate);
+    connect(duplicate, &QToolButton::clicked, this, &BlockCard::duplicateRequested);
+
+    auto* merge = new QToolButton;
+    merge->setObjectName(QStringLiteral("addMerge"));
+    merge->setText(QStringLiteral("\u228E"));
+    merge->setToolTip(translate("card.merge.add.tooltip"));
+    merge->setAutoRaise(true);
+    merge->setCursor(Qt::PointingHandCursor);
+    header->add(merge);
+    connect(merge, &QToolButton::clicked, this, &BlockCard::mergeAddRequested);
+
     auto* remove = new QToolButton;
     remove->setObjectName(QStringLiteral("remove"));
     remove->setText(QStringLiteral("\u00D7"));
@@ -155,6 +174,7 @@ BlockCard::BlockCard(const cad::BlockType& type, const cad::Block& block, int nu
     scope_ = QStringLiteral("block");
     addParams(body_, type.params, block.values, true, [this](int k, double v) { emit valueEdited(k, v); });
     addModifiers(body_, block);
+    addMerges(body_, block, targets);
 
     setCollapsed(collapsed_);
 }
@@ -362,6 +382,14 @@ void BlockCard::addModifiers(ui::View* body, const cad::Block& block) {
         auto* title = header->emplace<QLabel>(translateOr(QStringLiteral("modifier.") + QString::fromStdString(type->id), QString::fromStdString(type->label)));
         ui::applyFontStyle(title, {1.0, true});
         header->addStretch();
+        auto* apply = new QToolButton;
+        apply->setObjectName(QStringLiteral("applyModifier"));
+        apply->setText(translate("card.modifier.apply"));
+        apply->setToolTip(translate("card.modifier.apply.tooltip"));
+        apply->setAutoRaise(true);
+        apply->setCursor(Qt::PointingHandCursor);
+        header->add(apply);
+        connect(apply, &QToolButton::clicked, this, [this, index] { emit modifierApplyRequested(index); });
         auto* remove = new QToolButton;
         remove->setObjectName(QStringLiteral("removeModifier"));
         remove->setText(QStringLiteral("\u00D7"));
@@ -380,6 +408,73 @@ void BlockCard::addModifiers(ui::View* body, const cad::Block& block) {
         entry->installEventFilter(this);
         for (QWidget* child : entry->findChildren<QWidget*>())
             child->installEventFilter(this);
+    }
+}
+
+void BlockCard::addMerges(ui::View* body, const cad::Block& block, const std::vector<MergeTarget>& targets) {
+    if (block.merges.empty())
+        return;
+    auto* caption = body->emplace<QLabel>(translate("card.merge"));
+    ui::applyFontStyle(caption, {0.9});
+    mute(caption);
+
+    for (std::size_t m = 0; m < block.merges.size(); ++m) {
+        const cad::MergeRef& ref = block.merges[m];
+        const int index = static_cast<int>(m);
+        auto* row = body->emplace<ui::View>(Orientation::Horizontal);
+        row->setPadding(0);
+        row->setSpacing(4);
+        auto* label = row->emplace<QLabel>(translate("card.merge.target"));
+        label->setMinimumWidth(rowLabelWidth(label));
+
+        auto* choice = new ui::ChoiceField;
+        choice->setObjectName(QStringLiteral("mergeTarget"));
+        QStringList names;
+        std::vector<int> ids;
+        int current = -1;
+        for (const MergeTarget& target : targets) {
+            if (target.id == ref.target)
+                current = static_cast<int>(ids.size());
+            ids.push_back(target.id);
+            names << target.label;
+        }
+        if (current < 0) {
+            current = static_cast<int>(ids.size());
+            ids.push_back(ref.target);
+            names << translate("card.merge.missing");
+        }
+        choice->setChoices(names);
+        choice->setIndex(current);
+        row->add(choice, 1);
+        connect(choice, &ui::ChoiceField::indexChanged, this, [this, index, ids](int i) {
+            if (i >= 0 && i < static_cast<int>(ids.size()))
+                emit mergeTargetChanged(index, ids[static_cast<std::size_t>(i)]);
+        });
+
+        auto* force = new QCheckBox(translate("card.merge.force"));
+        force->setObjectName(QStringLiteral("mergeForce"));
+        force->setToolTip(translate("card.merge.force.tooltip"));
+        force->setChecked(ref.removeHidden);
+        row->add(force);
+        connect(force, &QCheckBox::toggled, this, [this, index](bool on) { emit mergeForceChanged(index, on); });
+
+        auto* apply = new QToolButton;
+        apply->setObjectName(QStringLiteral("applyMerge"));
+        apply->setText(translate("card.merge.apply"));
+        apply->setToolTip(translate("card.merge.apply.tooltip"));
+        apply->setAutoRaise(true);
+        apply->setCursor(Qt::PointingHandCursor);
+        row->add(apply);
+        connect(apply, &QToolButton::clicked, this, [this, index] { emit mergeApplyRequested(index); });
+
+        auto* remove = new QToolButton;
+        remove->setObjectName(QStringLiteral("removeMerge"));
+        remove->setText(QStringLiteral("\u00D7"));
+        remove->setToolTip(translate("card.merge.remove.tooltip"));
+        remove->setAutoRaise(true);
+        remove->setCursor(Qt::PointingHandCursor);
+        row->add(remove);
+        connect(remove, &QToolButton::clicked, this, [this, index] { emit mergeRemoveRequested(index); });
     }
 }
 

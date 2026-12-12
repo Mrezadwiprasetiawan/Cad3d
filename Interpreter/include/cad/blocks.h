@@ -68,12 +68,17 @@ struct ModifierType {
 const std::vector<ModifierType>& modifierTypes();
 const ModifierType* findModifierType(std::string_view id);
 Modifier makeModifier(std::string_view typeId);
+std::string applyModifiers(Block& block, std::size_t count);
+bool replaceBlockMesh(Block& block, Mesh mesh);
 
 const std::vector<BlockType>& blockTypes();
 const BlockType* findBlockType(std::string_view id);
 std::string_view categoryLabel(BlockCategory category);
 
 Block makeBlock(std::string_view typeId);
+void ensureBlockIds(Document& document);
+void assignFreshIds(Block& block, Document& document);
+void removeMergeTargets(Document& document, const Block& removed);
 int paramIndex(const BlockType& type, std::string_view paramId);
 bool setParam(Block& block, std::string_view paramId, double value);
 

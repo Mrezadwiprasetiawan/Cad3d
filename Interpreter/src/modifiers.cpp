@@ -221,4 +221,73 @@ Modifier makeModifier(std::string_view typeId) {
     return modifier;
 }
 
+bool replaceBlockMesh(Block& block, Mesh mesh) {
+    const BlockType* type = findBlockType(block.type);
+    const BlockType* meshType = findBlockType("mesh");
+    if (!type || !meshType || block.values.size() != type->params.size())
+        return false;
+    Block applied = makeBlock("mesh");
+    for (std::size_t p = 0; p < applied.values.size(); ++p) {
+        const int source = paramIndex(*type, meshType->params[p].id);
+        if (source >= 0)
+            applied.values[p] = block.values[static_cast<std::size_t>(source)];
+    }
+    ensureFaces(mesh);
+    block.type = applied.type;
+    block.values = std::move(applied.values);
+    block.mesh = std::make_shared<const Mesh>(std::move(mesh));
+    return true;
+}
+
+std::string applyModifiers(Block& block, std::size_t count) {
+    const BlockType* type = findBlockType(block.type);
+    if (!type)
+        return "tipe block tidak dikenal";
+    if (count == 0 || count > block.modifiers.size())
+        return "jumlah modifier tidak valid";
+    if (block.values.size() != type->params.size())
+        return "jumlah nilai tidak sesuai";
+    if (type->usesMesh && !block.mesh)
+        return "block tidak memiliki data mesh";
+
+    Mesh mesh = type->usesMesh ? *block.mesh : type->builder(ParamView(type->params, block.values));
+    for (std::size_t m = 0; m < count; ++m) {
+        const Modifier& modifier = block.modifiers[m];
+        const ModifierType* modifierType = findModifierType(modifier.type);
+        if (!modifierType)
+            return "tipe modifier tidak dikenal";
+        if (modifier.values.size() != modifierType->params.size())
+            return modifierType->label + ": jumlah nilai tidak sesuai";
+        for (std::size_t p = 0; p < modifierType->params.size(); ++p) {
+            const ParamDesc& param = modifierType->params[p];
+            if (!(modifier.values[p] >= param.min && modifier.values[p] <= param.max))
+                return modifierType->label + ": " + param.label + " di luar rentang";
+        }
+        const ParamView view(modifierType->params, modifier.values);
+        if (modifierType->checker) {
+            const std::string problem = modifierType->checker(view);
+            if (!problem.empty())
+                return modifierType->label + ": " + problem;
+        }
+        if (!modifierType->usesSelection) {
+            modifierType->apply(mesh, view);
+            continue;
+        }
+        if (!(modifierType->selectionKinds & (1u << static_cast<unsigned>(modifier.selection.kind))))
+            return modifierType->label + ": jenis seleksi tidak didukung";
+        ensureFaces(mesh);
+        if (modifier.selection.indices.empty())
+            continue;
+        if (!selectionInRange(mesh, modifier.selection))
+            return modifierType->label + ": ada elemen di luar jangkauan";
+        const std::string problem = modifierType->applySelected(mesh, view, modifier.selection);
+        if (!problem.empty())
+            return modifierType->label + ": " + problem;
+    }
+
+    replaceBlockMesh(block, std::move(mesh));
+    block.modifiers.erase(block.modifiers.begin(), block.modifiers.begin() + static_cast<std::ptrdiff_t>(count));
+    return {};
+}
+
 }  // namespace cad

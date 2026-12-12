@@ -757,7 +757,47 @@ void testBake() {
     CHECK(again.ok() && std::abs(signedVolume(again.scene.parts[0].mesh) - 2000.0) < 1.0);
 }
 
+void testApplyModifiers() {
+    cad::Block cube = cad::makeBlock("cube");
+    cube.name = "Dasar";
+    cube.values[static_cast<std::size_t>(cad::paramIndex(*cad::findBlockType("cube"), "pos.x"))] = 7.0;
+    cube.modifiers = {selectionModifier("extrude", cad::SelectionKind::Face, {1}, {5.0}),
+                      selectionModifier("move", cad::SelectionKind::Face, {1}, {0.0, 0.0, 4.0})};
+    cad::Block applied = cube;
+    CHECK(cad::applyModifiers(applied, 1).empty());
+    CHECK(applied.type == "mesh" && applied.mesh && applied.modifiers.size() == 1 && applied.name == "Dasar");
+    CHECK(applied.values.size() == cad::findBlockType("mesh")->params.size());
+    CHECK(applied.values[static_cast<std::size_t>(cad::paramIndex(*cad::findBlockType("mesh"), "pos.x"))] == 7.0);
+    CHECK(std::abs(signedVolume(*applied.mesh) - 1500.0) < 1e-1);
+
+    cad::Document before;
+    before.blocks.push_back(cube);
+    cad::Document after;
+    after.blocks.push_back(applied);
+    const auto fullBefore = cad::build(before);
+    const auto partial = cad::build(after);
+    CHECK(fullBefore.ok() && partial.ok());
+    CHECK(std::abs(signedVolume(partial.scene.parts[0].mesh) - signedVolume(fullBefore.scene.parts[0].mesh)) < 1e-1);
+    CHECK(std::abs(partial.scene.parts[0].transform[12] - fullBefore.scene.parts[0].transform[12]) < 1e-4f);
+
+    cad::Block both = cube;
+    CHECK(cad::applyModifiers(both, 2).empty() && both.modifiers.empty());
+    cad::Document bothDoc;
+    bothDoc.blocks.push_back(both);
+    const auto bothResult = cad::build(bothDoc);
+    CHECK(bothResult.ok() &&
+          std::abs(signedVolume(bothResult.scene.parts[0].mesh) - signedVolume(fullBefore.scene.parts[0].mesh)) < 1e-1);
+
+    cad::Block bad = cube;
+    bad.modifiers[0].selection.indices = {99};
+    const cad::Block keep = bad;
+    CHECK(!cad::applyModifiers(bad, 1).empty());
+    CHECK(bad.type == "cube" && bad.modifiers.size() == keep.modifiers.size());
+    CHECK(!cad::applyModifiers(bad, 0).empty() && !cad::applyModifiers(bad, 9).empty());
+}
+
 int main() {
+    testApplyModifiers();
     testBake();
     testRegistry();
     testDefaultsBuild();

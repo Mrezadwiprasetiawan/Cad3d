@@ -83,6 +83,18 @@ MainSession::MainSession(QObject* parent)
     shortcut(QKeySequence::Save, QStringLiteral("save"));
     shortcut(QKeySequence::SaveAs, QStringLiteral("saveAs"));
     shortcut(QKeySequence::Quit, QStringLiteral("quit"));
+    const auto historyShortcut = [this](const QKeySequence& keys, bool redo) {
+        auto* sc = new QShortcut(keys, view());
+        connect(sc, &QShortcut::activated, this, [this, redo] {
+            if (redo)
+                geometry_->redo();
+            else
+                geometry_->undo();
+        });
+    };
+    historyShortcut(QKeySequence(Qt::CTRL | Qt::Key_Z), false);
+    historyShortcut(QKeySequence(Qt::CTRL | Qt::Key_Y), true);
+    historyShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z), true);
     connect(geometry_, &GeometryView::libraryChanged, this,
             [this] { tabs_->setGroups(geometryTab_, GeometryView::menuGroups(geometry_->library())); });
     connect(geometry_, &GeometryView::bakeRequested, this, &MainSession::bakeBlock);

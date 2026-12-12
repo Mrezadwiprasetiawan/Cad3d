@@ -26,6 +26,7 @@ public:
     ui::ChoiceField* languageChoice() const { return languageChoice_; }
     QLineEdit* fontPathField() const { return fontPath_; }
     ui::NumberField* fontSizeField() const { return fontSize_; }
+    ui::NumberField* historyLengthField() const { return historyLength_; }
     void goBack() { finish(); }
     // Dipakai uji; dialog pemilih berkas diganti bila diset.
     void setFontChooser(std::function<QString()> chooser) { fontChooser_ = std::move(chooser); }
@@ -34,6 +35,7 @@ private:
     void retranslate();
     void refreshLanguages();
     void refreshFont();
+    void refreshHistory();
     void commitFontPath();
     void browseFont();
 
@@ -53,6 +55,11 @@ private:
     QToolButton* fontBrowse_;
     QToolButton* fontReset_;
     ui::NumberField* fontSize_;
+    QLabel* historyTitle_;
+    QLabel* historyHint_;
+    QLabel* historyLengthCaption_;
+    ui::NumberField* historyLength_;
+    bool historyRefreshing_ = false;
     bool fontRefreshing_ = false;
     bool fontError_ = false;
     std::function<QString()> fontChooser_;

@@ -1,5 +1,6 @@
 #include <app/GeometryView.h>
 #include <app/FontSettings.h>
+#include <app/HistorySettings.h>
 #include <app/Language.h>
 
 #include <app/BlockCard.h>
@@ -10,9 +11,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 #include <QApplication>
+#include <QDateTime>
 #include <QLabel>
+#include <QMessageBox>
+#include <QPushButton>
 #include <QPointer>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -88,6 +93,7 @@ GeometryView::GeometryView(QWidget* parent) : ui::View(Orientation::Vertical, pa
                 return;
             }
     });
+    connect(&HistorySettings::instance(), &HistorySettings::changed, this, [this] { trimHistory(); });
     connect(&FontSettings::instance(), &FontSettings::changed, this, [this] {
         updateMinimumWidth();
         rebuildCards();
@@ -102,11 +108,82 @@ void GeometryView::updateMinimumWidth() {
 
 void GeometryView::setDocument(cad::Document document) {
     document_ = std::move(document);
+    cad::ensureBlockIds(document_);
+    undo_.clear();
+    redo_.clear();
+    committed_ = document_;
+    lastKey_.clear();
     setPickTarget(-1, -1);
     setFocusTarget(-1, -1);
     rebuildCards();
     emit libraryChanged();
     emit changed();
+}
+
+void GeometryView::replaceDocument(cad::Document document) {
+    document_ = std::move(document);
+    cad::ensureBlockIds(document_);
+    setPickTarget(-1, -1);
+    setFocusTarget(-1, -1);
+    rebuildCards();
+    emit libraryChanged();
+    commit();
+}
+
+void GeometryView::trimHistory() {
+    const auto limit = static_cast<std::size_t>(HistorySettings::instance().length());
+    while (undo_.size() > limit)
+        undo_.pop_front();
+    while (redo_.size() > limit)
+        redo_.pop_front();
+}
+
+void GeometryView::commit(const QString& coalesceKey) {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const bool merge = !coalesceKey.isEmpty() && coalesceKey == lastKey_ && now - lastCommitMs_ < 1000 && !undo_.empty();
+    if (!merge && HistorySettings::instance().length() > 0) {
+        undo_.push_back(std::move(committed_));
+    }
+    committed_ = document_;
+    redo_.clear();
+    trimHistory();
+    lastKey_ = coalesceKey;
+    lastCommitMs_ = now;
+    emit changed();
+}
+
+void GeometryView::restore(cad::Document document) {
+    document_ = std::move(document);
+    committed_ = document_;
+    lastKey_.clear();
+    setPickTarget(-1, -1);
+    setFocusTarget(-1, -1);
+    selectionInfos_.clear();
+    rebuildCards();
+    emit libraryChanged();
+    emit changed();
+}
+
+bool GeometryView::undo() {
+    if (undo_.empty())
+        return false;
+    redo_.push_back(std::move(committed_));
+    cad::Document previous = std::move(undo_.back());
+    undo_.pop_back();
+    trimHistory();
+    restore(std::move(previous));
+    return true;
+}
+
+bool GeometryView::redo() {
+    if (redo_.empty())
+        return false;
+    undo_.push_back(std::move(committed_));
+    cad::Document next = std::move(redo_.back());
+    redo_.pop_back();
+    trimHistory();
+    restore(std::move(next));
+    return true;
 }
 
 cad::Block GeometryView::blockFromId(const QString& id) const {
@@ -142,7 +219,7 @@ void GeometryView::addToLibrary(const QString& name, std::shared_ptr<const cad::
     document_.library.push_back({uniqueLibraryName(name, -1).toStdString(), std::move(mesh)});
     rebuildCards();
     emit libraryChanged();
-    emit changed();
+    commit();
 }
 
 bool GeometryView::renameLibrary(int index, const QString& name) {
@@ -151,7 +228,7 @@ bool GeometryView::renameLibrary(int index, const QString& name) {
     document_.library[static_cast<std::size_t>(index)].name = uniqueLibraryName(name, index).toStdString();
     rebuildCards();
     emit libraryChanged();
-    emit changed();
+    commit();
     return true;
 }
 
@@ -161,7 +238,7 @@ bool GeometryView::removeFromLibrary(int index) {
     document_.library.erase(document_.library.begin() + index);
     rebuildCards();
     emit libraryChanged();
-    emit changed();
+    commit();
     return true;
 }
 
@@ -169,13 +246,14 @@ void GeometryView::addBlock(const QString& typeId) {
     cad::Block block = blockFromId(typeId);
     if (block.type.empty())
         return;
+    cad::assignFreshIds(block, document_);
     document_.blocks.push_back(std::move(block));
     rebuildCards();
 
     QTimer::singleShot(30, scroll_, [scroll = scroll_] {
         scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
     });
-    emit changed();
+    commit();
 }
 
 void GeometryView::addChild(const std::vector<int>& path, const QString& typeId) {
@@ -187,10 +265,11 @@ void GeometryView::addChild(const std::vector<int>& path, const QString& typeId)
     cad::Block block = blockFromId(typeId);
     if (block.type.empty())
         return;
+    cad::assignFreshIds(block, document_);
     parent->children.push_back(std::move(block));
     parent->collapsed = false;
     rebuildCards();
-    emit changed();
+    commit();
 }
 
 cad::Block* GeometryView::blockAt(const std::vector<int>& path) {
@@ -220,9 +299,147 @@ void GeometryView::removeBlock(const std::vector<int>& path) {
     const int index = path.back();
     if (index < 0 || index >= static_cast<int>(level->size()))
         return;
+    const cad::Block removed = (*level)[static_cast<std::size_t>(index)];
     level->erase(level->begin() + index);
+    cad::removeMergeTargets(document_, removed);
     rebuildCards();
-    emit changed();
+    commit();
+}
+
+bool GeometryView::duplicateBlock(const std::vector<int>& path, bool withChildren) {
+    if (path.empty())
+        return false;
+    std::vector<cad::Block>* level = &document_.blocks;
+    if (path.size() > 1) {
+        cad::Block* parent = blockAt(std::vector<int>(path.begin(), path.end() - 1));
+        if (!parent)
+            return false;
+        level = &parent->children;
+    }
+    const int index = path.back();
+    if (index < 0 || index >= static_cast<int>(level->size()))
+        return false;
+    cad::Block copy = (*level)[static_cast<std::size_t>(index)];
+    if (!withChildren)
+        copy.children.clear();
+    cad::assignFreshIds(copy, document_);
+    level->insert(level->begin() + index + 1, std::move(copy));
+    setPickTarget(-1, -1);
+    setFocusTarget(-1, -1);
+    rebuildCards();
+    commit();
+    return true;
+}
+
+bool GeometryView::applyModifier(const std::vector<int>& path, int modifier) {
+    cad::Block* block = blockAt(path);
+    if (!block || modifier < 0 || modifier >= static_cast<int>(block->modifiers.size()))
+        return false;
+    cad::Block applied = *block;
+    const std::string problem = cad::applyModifiers(applied, static_cast<std::size_t>(modifier) + 1);
+    if (!problem.empty()) {
+        setStatus(translate("status.apply.failed", {QString::fromStdString(problem)}), true);
+        return false;
+    }
+    *block = std::move(applied);
+    setPickTarget(-1, -1);
+    setFocusTarget(-1, -1);
+    selectionInfos_.clear();
+    rebuildCards();
+    commit();
+    return true;
+}
+
+bool GeometryView::applyMerge(const std::vector<int>& path, int merge) {
+    cad::Block* block = blockAt(path);
+    if (!block || merge < 0 || merge >= static_cast<int>(block->merges.size()))
+        return false;
+
+    cad::Document trial = document_;
+    cad::Block* trialBlock = nullptr;
+    {
+        std::vector<cad::Block>* level = &trial.blocks;
+        for (const int i : path) {
+            trialBlock = &(*level)[static_cast<std::size_t>(i)];
+            level = &trialBlock->children;
+        }
+    }
+    trialBlock->merges.resize(static_cast<std::size_t>(merge) + 1);
+    const cad::EvalResult result = cad::build(trial);
+    const int order = preorderOfPath(path);
+    const cad::Part* part = nullptr;
+    for (const cad::Part& candidate : result.scene.parts)
+        if (candidate.block == order)
+            part = &candidate;
+    if (!result.ok() || !part) {
+        QString reason = translate("status.apply.noResult");
+        for (const cad::Diagnostic& d : result.diagnostics)
+            if (d.severity == cad::Severity::Error) {
+                reason = QString::fromStdString(d.message);
+                break;
+            }
+        setStatus(translate("status.apply.failed", {reason}), true);
+        return false;
+    }
+
+    cad::Block applied = *block;
+    if (!cad::replaceBlockMesh(applied, part->mesh))
+        return false;
+    applied.modifiers.clear();
+    applied.merges.erase(applied.merges.begin(), applied.merges.begin() + merge + 1);
+    *block = std::move(applied);
+    setPickTarget(-1, -1);
+    setFocusTarget(-1, -1);
+    selectionInfos_.clear();
+    rebuildCards();
+    commit();
+    return true;
+}
+
+void GeometryView::requestDuplicate(const std::vector<int>& path) {
+    const cad::Block* block = blockAt(path);
+    if (!block)
+        return;
+    bool withChildren = true;
+    if (!block->children.empty()) {
+        QMessageBox box(QMessageBox::Question, QStringLiteral("CAD3D"),
+                        translate("dialog.duplicate.text", {QString::number(block->children.size())}),
+                        QMessageBox::NoButton, window());
+        QPushButton* with = box.addButton(translate("dialog.duplicate.with"), QMessageBox::AcceptRole);
+        QPushButton* without = box.addButton(translate("dialog.duplicate.without"), QMessageBox::DestructiveRole);
+        box.addButton(translate("dialog.confirm.cancel"), QMessageBox::RejectRole);
+        box.setDefaultButton(with);
+        box.exec();
+        if (box.clickedButton() == with)
+            withChildren = true;
+        else if (box.clickedButton() == without)
+            withChildren = false;
+        else
+            return;
+    }
+    duplicateBlock(path, withChildren);
+}
+
+std::vector<std::pair<int, QString>> GeometryView::mergeTargets(int exceptId) const {
+    std::vector<std::pair<int, QString>> targets;
+    int number = 0;
+    std::function<void(const std::vector<cad::Block>&)> walk = [&](const std::vector<cad::Block>& blocks) {
+        for (const cad::Block& block : blocks) {
+            ++number;
+            const cad::BlockType* type = cad::findBlockType(block.type);
+            if (block.id != exceptId && block.id > 0 && type) {
+                QString label = QStringLiteral("%1 \u00B7 %2").arg(number).arg(
+                    translateOr(QStringLiteral("block.") + QString::fromStdString(type->id),
+                                QString::fromStdString(type->label)));
+                if (!block.name.empty())
+                    label += QStringLiteral(" (%1)").arg(QString::fromStdString(block.name));
+                targets.emplace_back(block.id, label);
+            }
+            walk(block.children);
+        }
+    };
+    walk(document_.blocks);
+    return targets;
 }
 
 void GeometryView::setStatus(const QString& text, bool error) {
@@ -280,7 +497,10 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
         node->setSpacing(6);
         container->add(node);
 
-        auto* card = new BlockCard(*type, block, ++number, document_.library);
+        std::vector<BlockCard::MergeTarget> targets;
+        for (const auto& [id, label] : mergeTargets(block.id))
+            targets.push_back({id, label});
+        auto* card = new BlockCard(*type, block, ++number, document_.library, targets);
         node->add(card);
         cardOrder_.push_back(card);
 
@@ -305,12 +525,12 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
             if (!b || param < 0 || param >= static_cast<int>(b->values.size()))
                 return;
             b->values[static_cast<std::size_t>(param)] = value;
-            emit changed();
+            commit(QStringLiteral("v:%1:%2").arg(b->id).arg(param));
         });
         connect(card, &BlockCard::nameEdited, this, [this, here](const QString& name) {
             if (cad::Block* b = blockAt(here)) {
                 b->name = name.toStdString();
-                emit changed();
+                commit(QStringLiteral("n:%1").arg(b->id));
             }
         });
         connect(card, &BlockCard::collapseToggled, this, [this, here, childArea](bool collapsed) {
@@ -323,10 +543,52 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
             int counter = 0;
             emit bakeRequested(preorderOf(document_.blocks, here, 0, counter));
         });
+        connect(card, &BlockCard::duplicateRequested, this,
+                [this, here] { QTimer::singleShot(0, this, [this, here] { requestDuplicate(here); }); });
+        connect(card, &BlockCard::mergeAddRequested, this, [this, here] {
+            cad::Block* b = blockAt(here);
+            if (!b)
+                return;
+            const auto targets = mergeTargets(b->id);
+            if (targets.empty())
+                return;
+            b->merges.push_back({targets.back().first, false});
+            b->collapsed = false;
+            rebuildCards();
+            commit();
+        });
+        connect(card, &BlockCard::mergeRemoveRequested, this, [this, here](int index) {
+            QTimer::singleShot(0, this, [this, here, index] {
+                cad::Block* b = blockAt(here);
+                if (!b || index < 0 || index >= static_cast<int>(b->merges.size()))
+                    return;
+                b->merges.erase(b->merges.begin() + index);
+                rebuildCards();
+                commit();
+            });
+        });
+        connect(card, &BlockCard::mergeApplyRequested, this,
+                [this, here](int index) { QTimer::singleShot(0, this, [this, here, index] { applyMerge(here, index); }); });
+        connect(card, &BlockCard::mergeTargetChanged, this, [this, here](int index, int targetId) {
+            cad::Block* b = blockAt(here);
+            if (!b || index < 0 || index >= static_cast<int>(b->merges.size()))
+                return;
+            b->merges[static_cast<std::size_t>(index)].target = targetId;
+            commit();
+        });
+        connect(card, &BlockCard::mergeForceChanged, this, [this, here](int index, bool force) {
+            cad::Block* b = blockAt(here);
+            if (!b || index < 0 || index >= static_cast<int>(b->merges.size()))
+                return;
+            b->merges[static_cast<std::size_t>(index)].removeHidden = force;
+            commit();
+        });
         connect(card, &BlockCard::childRequested, this,
                 [this, here](const QString& id) { addChild(here, id); });
         connect(card, &BlockCard::modifierFocused, this,
                 [this, here](int modifier) { setFocusTarget(preorderOfPath(here), modifier); });
+        connect(card, &BlockCard::modifierApplyRequested, this,
+                [this, here](int modifier) { QTimer::singleShot(0, this, [this, here, modifier] { applyModifier(here, modifier); }); });
         connect(card, &BlockCard::modifierPickToggled, this, [this, here](int modifier, bool active) {
             if (active) {
                 const int order = preorderOfPath(here);
@@ -346,7 +608,7 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
             const int added = static_cast<int>(b->modifiers.size()) - 1;
             rebuildCards();
             setFocusTarget(order, added);
-            emit changed();
+            commit();
         });
         connect(card, &BlockCard::modifierRemoveRequested, this, [this, here](int index) {
             QTimer::singleShot(0, this, [this, here, index] {
@@ -368,7 +630,7 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
                         pickModifier_ -= 1;
                 }
                 rebuildCards();
-                emit changed();
+                commit();
             });
         });
         connect(card, &BlockCard::modifierValueEdited, this, [this, here](int modifier, int param, double value) {
@@ -379,7 +641,7 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
             if (param < 0 || param >= static_cast<int>(values.size()))
                 return;
             values[static_cast<std::size_t>(param)] = value;
-            emit changed();
+            commit(QStringLiteral("m:%1:%2:%3").arg(b->id).arg(modifier).arg(param));
         });
         connect(card, &BlockCard::modifierKindChanged, this, [this, here](int modifier, int kind) {
             QTimer::singleShot(0, this, [this, here, modifier, kind] {
@@ -393,7 +655,7 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
                 s.indices = {0};
                 selectionInfos_.clear();
                 rebuildCards();
-                emit changed();
+                commit();
             });
         });
         connect(card, &BlockCard::modifierElementAdded, this, [this, here](int modifier) {
@@ -407,7 +669,7 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
                 next %= count;
             s.indices.push_back(next);
             rebuildCards();
-            emit changed();
+            commit();
         });
         connect(card, &BlockCard::modifierElementRemoved, this, [this, here](int modifier, int element) {
             QTimer::singleShot(0, this, [this, here, modifier, element] {
@@ -419,7 +681,7 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
                     return;
                 indices.erase(indices.begin() + element);
                 rebuildCards();
-                emit changed();
+                commit();
             });
         });
         connect(card, &BlockCard::modifierElementStepped, this,
@@ -534,7 +796,7 @@ bool GeometryView::togglePickedElement(int element) {
     else
         indices.erase(found);
     rebuildCards();
-    emit changed();
+    commit();
     return true;
 }
 
@@ -616,7 +878,7 @@ void GeometryView::stepElement(const std::vector<int>& path, int modifier, int e
     const int count = infoCount(path, modifier);
     int& value = indices[static_cast<std::size_t>(element)];
     value = count > 0 ? ((value + delta) % count + count) % count : std::max(0, value + delta);
-    emit changed();
+    commit(QStringLiteral("s:%1:%2:%3").arg(b->id).arg(modifier).arg(element));
 }
 
 void GeometryView::applyTheme() {

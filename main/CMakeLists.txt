@@ -11,6 +11,7 @@ add_library(cad-app STATIC
     include/app/Evaluator.h
     include/app/FontSettings.h
     include/app/GeometryView.h
+    include/app/HistorySettings.h
     include/app/Language.h
     include/app/LoadingSession.h
     include/app/MainSession.h
@@ -25,6 +26,7 @@ add_library(cad-app STATIC
     src/Evaluator.cpp
     src/FontSettings.cpp
     src/GeometryView.cpp
+    src/HistorySettings.cpp
     src/Language.cpp
     src/LoadingSession.cpp
     src/MainSession.cpp

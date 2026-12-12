@@ -12,6 +12,7 @@
 
 #include <cad/geometry_api.h>
 
+#include <deque>
 #include <map>
 
 class QLabel;
@@ -28,10 +29,23 @@ public:
     explicit GeometryView(QWidget* parent = nullptr);
 
     const cad::Document& document() const { return document_; }
+    // Memuat dokumen baru dan mengosongkan riwayat undo/redo.
     void setDocument(cad::Document document);
+    // Mengganti dokumen sebagai satu langkah yang bisa di-undo.
+    void replaceDocument(cad::Document document);
     void addBlock(const QString& typeId);
     void addChild(const std::vector<int>& path, const QString& typeId);
     cad::Block* blockAt(const std::vector<int>& path);
+    bool duplicateBlock(const std::vector<int>& path, bool withChildren);
+    bool applyModifier(const std::vector<int>& path, int modifier);
+    bool applyMerge(const std::vector<int>& path, int merge);
+
+    bool canUndo() const { return !undo_.empty(); }
+    bool canRedo() const { return !redo_.empty(); }
+    int undoDepth() const { return static_cast<int>(undo_.size()); }
+    int redoDepth() const { return static_cast<int>(redo_.size()); }
+    bool undo();
+    bool redo();
 
     void setStatus(const QString& text, bool error);
     void setSelectionInfos(const std::vector<cad::SelectionInfo>& infos);
@@ -61,8 +75,13 @@ protected:
 
 private:
     void rebuildCards();
+    void commit(const QString& coalesceKey = {});
+    void trimHistory();
+    void restore(cad::Document document);
     void buildLevel(ui::View* container, std::vector<cad::Block>& blocks, std::vector<int>& path, int& number);
     void removeBlock(const std::vector<int>& path);
+    void requestDuplicate(const std::vector<int>& path);
+    std::vector<std::pair<int, QString>> mergeTargets(int exceptId) const;
     cad::Block blockFromId(const QString& id) const;
     QString uniqueLibraryName(const QString& wanted, int ignore) const;
     void applySelectionInfos();
@@ -88,6 +107,11 @@ private:
     int pickBlock_ = -1;
     int pickModifier_ = -1;
     bool rebuilding_ = false;
+    cad::Document committed_;
+    std::deque<cad::Document> undo_;
+    std::deque<cad::Document> redo_;
+    QString lastKey_;
+    qint64 lastCommitMs_ = 0;
 };
 
 }  // namespace app

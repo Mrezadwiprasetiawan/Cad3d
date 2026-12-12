@@ -57,13 +57,20 @@ void write(const QString& path, const QByteArray& data) {
 }
 
 void testFormat() {
-    const cad::Document doc = sample();
+    cad::Document doc = sample();
+    cad::ensureBlockIds(doc);
+    doc.blocks[0].merges.push_back({doc.blocks[1].id, true});
+    doc.blocks[0].merges.push_back({doc.blocks[0].children[0].id, false});
     const QByteArray data = app::serializeProject(doc);
 
     cad::Document back;
     QString error;
     CHECK(app::parseProject(data, back, &error));
     CHECK(back.blocks.size() == 2);
+    CHECK(back.blocks[0].id == 1 && back.blocks[0].children[0].id == 2 && back.blocks[1].id == 3);
+    CHECK(back.blocks[0].merges.size() == 2 && back.blocks[0].merges[0].target == 3 &&
+          back.blocks[0].merges[0].removeHidden && back.blocks[0].merges[1].target == 2 &&
+          !back.blocks[0].merges[1].removeHidden);
     CHECK(back.blocks[0].name == doc.blocks[0].name);
     CHECK(back.blocks[0].values == doc.blocks[0].values);
     CHECK(back.blocks[0].collapsed);

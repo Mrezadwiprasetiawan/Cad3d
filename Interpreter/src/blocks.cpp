@@ -1,5 +1,9 @@
 #include <cad/blocks.h>
 
+#include <algorithm>
+#include <functional>
+#include <set>
+
 #include "shapes.h"
 
 #include <cmath>
@@ -190,6 +194,66 @@ Block makeBlock(std::string_view typeId) {
     for (const ParamDesc& param : type->params)
         block.values.push_back(param.def);
     return block;
+}
+
+namespace {
+
+void collectIds(const Block& block, std::set<int>& ids) {
+    if (block.id > 0)
+        ids.insert(block.id);
+    for (const Block& child : block.children)
+        collectIds(child, ids);
+}
+
+void fillIds(Block& block, std::set<int>& seen, int& next) {
+    if (block.id <= 0 || !seen.insert(block.id).second) {
+        while (seen.count(next))
+            ++next;
+        block.id = next;
+        seen.insert(next);
+    }
+    for (Block& child : block.children)
+        fillIds(child, seen, next);
+}
+
+void dropTargets(Block& block, const std::set<int>& ids) {
+    block.merges.erase(std::remove_if(block.merges.begin(), block.merges.end(),
+                                      [&](const MergeRef& ref) { return ids.count(ref.target) > 0; }),
+                       block.merges.end());
+    for (Block& child : block.children)
+        dropTargets(child, ids);
+}
+
+}  // namespace
+
+void ensureBlockIds(Document& document) {
+    std::set<int> seen;
+    int next = 1;
+    for (Block& block : document.blocks)
+        fillIds(block, seen, next);
+}
+
+void assignFreshIds(Block& block, Document& document) {
+    std::set<int> used;
+    for (const Block& other : document.blocks)
+        collectIds(other, used);
+    int next = 1;
+    std::function<void(Block&)> assign = [&](Block& b) {
+        while (used.count(next))
+            ++next;
+        b.id = next;
+        used.insert(next);
+        for (Block& child : b.children)
+            assign(child);
+    };
+    assign(block);
+}
+
+void removeMergeTargets(Document& document, const Block& removed) {
+    std::set<int> ids;
+    collectIds(removed, ids);
+    for (Block& block : document.blocks)
+        dropTargets(block, ids);
 }
 
 int paramIndex(const BlockType& type, std::string_view paramId) {

@@ -1,5 +1,6 @@
 #include <app/FontSettings.h>
 #include <app/Language.h>
+#include <app/HistorySettings.h>
 #include <app/SettingsSession.h>
 
 #include <ui/FontStyle.h>
@@ -106,6 +107,15 @@ int main(int argc, char** argv) {
         settings.view()->findChild<QToolButton*>(QStringLiteral("fontBrowse"))->click();
         CHECK(fonts.path() == file);
     }
+
+    ui::NumberField* historyField = settings.historyLengthField();
+    CHECK(historyField && historyField->value() == app::HistorySettings::instance().length());
+    historyField->setValue(25);
+    emit historyField->valueChanged(25);
+    CHECK(app::HistorySettings::instance().length() == 25);
+    CHECK(QSettings(QStringLiteral("Cad3D"), QStringLiteral("Cad3D")).value(QStringLiteral("history/length")).toInt() == 25);
+    app::HistorySettings::instance().setLength(app::HistorySettings::kDefaultLength);
+    CHECK(historyField->value() == app::HistorySettings::kDefaultLength);
 
     if (failures == 0)
         std::puts("font-settings-test: ok");

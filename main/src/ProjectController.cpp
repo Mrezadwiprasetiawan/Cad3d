@@ -118,7 +118,7 @@ bool ProjectController::importObj(const QString& path, QString* error, int* coun
     }
     if (count)
         *count = static_cast<int>(imported.objects.size());
-    view_->setDocument(std::move(document));
+    view_->replaceDocument(std::move(document));
     return true;
 }
 

@@ -2,9 +2,12 @@
 #include <cad/mesh_ops.h>
 #include <cad/selection.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <numbers>
+#include <set>
 #include <string>
 
 namespace cad {
@@ -45,6 +48,56 @@ Mat4 scaling(double x, double y, double z) {
     m[5] = y;
     m[10] = z;
     return m;
+}
+
+Mat4 inverseAffine(const Mat4& m) {
+    const double a = m[0], b = m[4], c = m[8];
+    const double d = m[1], e = m[5], f = m[9];
+    const double g = m[2], h = m[6], i = m[10];
+    const double det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    Mat4 r = identity();
+    if (std::fabs(det) < 1e-300)
+        return r;
+    const double k = 1.0 / det;
+    r[0] = (e * i - f * h) * k;
+    r[4] = (c * h - b * i) * k;
+    r[8] = (b * f - c * e) * k;
+    r[1] = (f * g - d * i) * k;
+    r[5] = (a * i - c * g) * k;
+    r[9] = (c * d - a * f) * k;
+    r[2] = (d * h - e * g) * k;
+    r[6] = (b * g - a * h) * k;
+    r[10] = (a * e - b * d) * k;
+    const double tx = m[12], ty = m[13], tz = m[14];
+    r[12] = -(r[0] * tx + r[4] * ty + r[8] * tz);
+    r[13] = -(r[1] * tx + r[5] * ty + r[9] * tz);
+    r[14] = -(r[2] * tx + r[6] * ty + r[10] * tz);
+    return r;
+}
+
+Mesh transformMesh(const Mesh& source, const Mat4& m) {
+    Mesh mesh = source;
+    ensureFaces(mesh);
+    const std::size_t count = mesh.positions.size() / 3;
+    for (std::size_t v = 0; v < count; ++v) {
+        const double x = mesh.positions[v * 3], y = mesh.positions[v * 3 + 1], z = mesh.positions[v * 3 + 2];
+        mesh.positions[v * 3] = static_cast<float>(m[0] * x + m[4] * y + m[8] * z + m[12]);
+        mesh.positions[v * 3 + 1] = static_cast<float>(m[1] * x + m[5] * y + m[9] * z + m[13]);
+        mesh.positions[v * 3 + 2] = static_cast<float>(m[2] * x + m[6] * y + m[10] * z + m[14]);
+    }
+    mesh.normals.clear();
+    const double det = m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2]) +
+                       m[8] * (m[1] * m[6] - m[5] * m[2]);
+    if (det < 0) {
+        std::size_t cursor = 0;
+        for (const uint32_t n : mesh.faceSizes) {
+            std::reverse(mesh.faceIndices.begin() + static_cast<std::ptrdiff_t>(cursor),
+                         mesh.faceIndices.begin() + static_cast<std::ptrdiff_t>(cursor + n));
+            cursor += n;
+        }
+    }
+    triangulate(mesh);
+    return mesh;
 }
 
 double radians(double degrees) {
@@ -112,6 +165,11 @@ struct Builder {
     const EvalOptions& options;
     EvalResult& result;
     int counter = 0;
+    std::map<int, int> idToIndex;
+    std::map<int, const Block*> blockOfIndex;
+    std::map<int, const BlockType*> typeOfIndex;
+    std::map<int, std::size_t> partOfIndex;
+    std::map<int, Mat4> worldOfIndex;
 
     static int countSubtree(const Block& block) {
         int n = 1;
@@ -127,6 +185,9 @@ struct Builder {
             return;
 
         const int index = counter++;
+        blockOfIndex[index] = &block;
+        if (block.id > 0)
+            idToIndex.emplace(block.id, index);
 
         const BlockType* type = findBlockType(block.type);
         if (!type) {
@@ -251,6 +312,9 @@ struct Builder {
         const Mat4 transform = multiply(parentWorld, composeTransform(view));
         for (int k = 0; k < 16; ++k)
             part.transform[k] = static_cast<float>(transform[static_cast<std::size_t>(k)]);
+        typeOfIndex[index] = type;
+        partOfIndex[index] = result.scene.parts.size();
+        worldOfIndex[index] = transform;
         result.scene.parts.push_back(std::move(part));
 
         for (const Block& child : block.children)
@@ -293,6 +357,71 @@ struct Builder {
         return ok;
     }
 
+    void resolveMerges() {
+        std::map<int, int> state;
+        std::set<int> consumed;
+        std::vector<int> order;
+        for (const auto& entry : partOfIndex)
+            order.push_back(entry.first);
+        for (const int index : order)
+            resolve(index, state, consumed);
+        if (consumed.empty())
+            return;
+        std::vector<Part> kept;
+        for (Part& part : result.scene.parts)
+            if (!consumed.count(part.block))
+                kept.push_back(std::move(part));
+        result.scene.parts = std::move(kept);
+    }
+
+    void resolve(int index, std::map<int, int>& state, std::set<int>& consumed) {
+        if (state[index] == 2 || cancelled())
+            return;
+        state[index] = 1;
+        const Block& block = *blockOfIndex[index];
+        Part& part = result.scene.parts[partOfIndex[index]];
+        const std::string prefix = blockName(index, *typeOfIndex[index]) + "Merge: ";
+        const auto fail = [&](const std::string& message, Severity severity = Severity::Error) {
+            result.diagnostics.push_back({severity, index, prefix + message});
+        };
+        for (const MergeRef& ref : block.merges) {
+            const auto found = idToIndex.find(ref.target);
+            if (found == idToIndex.end()) {
+                fail("block tujuan tidak ditemukan");
+                continue;
+            }
+            const int target = found->second;
+            const std::string targetName = "Block " + std::to_string(target + 1);
+            if (target == index) {
+                fail("block tidak bisa digabung dengan dirinya sendiri");
+                continue;
+            }
+            const auto targetPart = partOfIndex.find(target);
+            if (targetPart == partOfIndex.end()) {
+                fail(targetName + " tidak menghasilkan mesh (ada masalah di block itu)");
+                continue;
+            }
+            if (state[target] == 1) {
+                fail("penggabungan melingkar dengan " + targetName);
+                continue;
+            }
+            resolve(target, state, consumed);
+            const Mat4 relative = multiply(inverseAffine(worldOfIndex[index]), worldOfIndex[target]);
+            const Mesh other = transformMesh(result.scene.parts[targetPart->second].mesh, relative);
+            MergeReport report;
+            const std::string problem = mergeMeshes(part.mesh, other, {ref.removeHidden}, &report);
+            if (!problem.empty()) {
+                fail(targetName + ": " + problem);
+                continue;
+            }
+            consumed.insert(target);
+            if (report.concatenated)
+                fail(targetName + ": mesh belum tertutup sehingga tidak ada bagian yang dibuang",
+                     Severity::Warning);
+        }
+        state[index] = 2;
+    }
+
     void skipChildren(const Block& block) {
         for (const Block& child : block.children)
             counter += countSubtree(child);
@@ -303,9 +432,10 @@ struct Builder {
 
 EvalResult build(const Document& document, const EvalOptions& options) {
     EvalResult result;
-    Builder builder{options, result};
+    Builder builder{options, result, 0, {}, {}, {}, {}, {}};
     for (const Block& block : document.blocks)
         builder.visit(block, identity());
+    builder.resolveMerges();
     return result;
 }
 

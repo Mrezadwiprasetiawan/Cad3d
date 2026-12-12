@@ -1,6 +1,7 @@
 #include <app/Language.h>
 #include <app/BlockCard.h>
 #include <app/GeometryView.h>
+#include <app/HistorySettings.h>
 
 #include <ui/ChoiceField.h>
 #include <ui/NumberField.h>
@@ -14,6 +15,7 @@
 #include <QToolButton>
 
 #include <cstdio>
+#include <set>
 
 namespace {
 
@@ -519,12 +521,177 @@ void testMenuGroups() {
 
 }  // namespace
 
+void testDuplicateAndMerge() {
+    app::GeometryView view;
+    view.resize(500, 700);
+    view.show();
+    view.addBlock(QStringLiteral("cube"));
+    view.addBlock(QStringLiteral("sphere"));
+    flush();
+    CHECK(view.document().blocks[0].id > 0 && view.document().blocks[1].id > 0 &&
+          view.document().blocks[0].id != view.document().blocks[1].id);
+
+    int changes = 0;
+    QObject::connect(&view, &app::GeometryView::changed, [&] { ++changes; });
+
+    auto merges = view.findChildren<QToolButton*>(QStringLiteral("addMerge"));
+    CHECK(merges.size() == 2);
+    merges[0]->click();
+    flush();
+    CHECK(view.document().blocks[0].merges.size() == 1);
+    CHECK(view.document().blocks[0].merges[0].target == view.document().blocks[1].id);
+    CHECK(changes == 1);
+
+    auto targets = view.findChildren<ui::ChoiceField*>(QStringLiteral("mergeTarget"));
+    CHECK(targets.size() == 1);
+    CHECK(targets[0]->count() == 1);
+
+    auto force = view.findChildren<QCheckBox*>(QStringLiteral("mergeForce"));
+    CHECK(force.size() == 1);
+    force[0]->setChecked(true);
+    CHECK(view.document().blocks[0].merges[0].removeHidden);
+
+    view.addBlock(QStringLiteral("cube"));
+    flush();
+    targets = view.findChildren<ui::ChoiceField*>(QStringLiteral("mergeTarget"));
+    CHECK(targets.size() == 1 && targets[0]->count() == 2);
+    targets[0]->setIndex(1);
+    emit targets[0]->indexChanged(1);
+    CHECK(view.document().blocks[0].merges[0].target == view.document().blocks[2].id);
+
+    CHECK(view.duplicateBlock({0}, false));
+    flush();
+    CHECK(view.document().blocks.size() == 4);
+    CHECK(view.document().blocks[1].type == "cube" && view.document().blocks[1].merges.size() == 1);
+    std::set<int> ids;
+    for (const auto& block : view.document().blocks)
+        ids.insert(block.id);
+    CHECK(ids.size() == 4 && !ids.count(0));
+
+    view.addChild({3}, QStringLiteral("cube"));
+    flush();
+    CHECK(view.duplicateBlock({3}, true));
+    flush();
+    CHECK(view.document().blocks.size() == 5 && view.document().blocks[4].children.size() == 1);
+    CHECK(view.document().blocks[3].children[0].id != view.document().blocks[4].children[0].id);
+    CHECK(view.duplicateBlock({3}, false));
+    flush();
+    CHECK(view.document().blocks[4].children.empty());
+    CHECK(!view.duplicateBlock({9}, true));
+
+    const int targetId = view.document().blocks[3].id;
+    auto* first = view.blockAt({0});
+    first->merges[0].target = targetId;
+    auto removeButtons = view.findChildren<QToolButton*>(QStringLiteral("removeMerge"));
+    CHECK(removeButtons.size() == 2);
+    removeButtons[0]->click();
+    flush();
+    CHECK(view.document().blocks[0].merges.empty());
+}
+
+void testApplyAndHistory() {
+    app::GeometryView view;
+    view.resize(500, 700);
+    view.show();
+    view.setDocument({});
+    CHECK(!view.canUndo() && !view.undo() && !view.redo());
+
+    view.addBlock(QStringLiteral("cube"));
+    flush();
+    CHECK(view.undoDepth() == 1 && view.document().blocks.size() == 1);
+    view.addBlock(QStringLiteral("sphere"));
+    CHECK(view.undoDepth() == 2);
+
+    int changes = 0;
+    QObject::connect(&view, &app::GeometryView::changed, [&] { ++changes; });
+    CHECK(view.undo());
+    flush();
+    CHECK(changes == 1 && view.document().blocks.size() == 1 && view.canRedo());
+    CHECK(view.redo());
+    flush();
+    CHECK(view.document().blocks.size() == 2 && !view.canRedo());
+    CHECK(view.undo() && view.undo() && view.document().blocks.empty());
+    CHECK(!view.undo());
+    CHECK(view.redo() && view.document().blocks.size() == 1);
+    view.addBlock(QStringLiteral("cone"));
+    CHECK(!view.canRedo());
+
+    const auto edits = view.findChildren<ui::NumberField*>();
+    CHECK(!edits.isEmpty());
+    const int depth = view.undoDepth();
+    cad::Block* block = view.blockAt({0});
+    const double original = block->values[0];
+    edits[0]->setValue(original + 1.0);
+    emit edits[0]->valueChanged(original + 1.0);
+    edits[0]->setValue(original + 2.0);
+    emit edits[0]->valueChanged(original + 2.0);
+    CHECK(view.undoDepth() == depth + 1);
+    CHECK(view.undo());
+    CHECK(view.blockAt({0})->values[0] == original);
+
+    view.setDocument({});
+    CHECK(!view.canUndo());
+    view.addBlock(QStringLiteral("cube"));
+    view.addBlock(QStringLiteral("cube"));
+    app::HistorySettings::instance().setLength(1);
+    view.addBlock(QStringLiteral("cube"));
+    CHECK(view.undoDepth() == 1);
+    app::HistorySettings::instance().setLength(0);
+    view.addBlock(QStringLiteral("cube"));
+    CHECK(view.undoDepth() == 0 && !view.canUndo());
+    app::HistorySettings::instance().setLength(app::HistorySettings::kDefaultLength);
+
+    view.setDocument({});
+    view.addBlock(QStringLiteral("cube"));
+    view.blockAt({0})->modifiers.push_back(cad::makeModifier("extrude"));
+    view.blockAt({0})->modifiers.push_back(cad::makeModifier("move"));
+    view.setDocument(view.document());
+    flush();
+    auto applyButtons = view.findChildren<QToolButton*>(QStringLiteral("applyModifier"));
+    CHECK(applyButtons.size() == 2);
+    applyButtons[0]->click();
+    flush();
+    CHECK(view.document().blocks[0].type == "mesh" && view.document().blocks[0].modifiers.size() == 1);
+    CHECK(view.document().blocks[0].modifiers[0].type == "move");
+    CHECK(view.undoDepth() == 1);
+    CHECK(view.undo() && view.document().blocks[0].type == "cube" && view.document().blocks[0].modifiers.size() == 2);
+    view.setDocument({});
+    view.addBlock(QStringLiteral("cube"));
+    view.addBlock(QStringLiteral("sphere"));
+    view.blockAt({1})->values[static_cast<std::size_t>(cad::paramIndex(*cad::findBlockType("sphere"), "pos.x"))] = 6.0;
+    view.blockAt({0})->merges.push_back({view.document().blocks[1].id, false});
+    view.setDocument(view.document());
+    flush();
+    auto mergeApply = view.findChildren<QToolButton*>(QStringLiteral("applyMerge"));
+    CHECK(mergeApply.size() == 1);
+    mergeApply[0]->click();
+    flush();
+    CHECK(view.document().blocks.size() == 2 && view.document().blocks[0].type == "mesh" &&
+          view.document().blocks[0].merges.empty() && view.document().blocks[0].mesh);
+    const cad::EvalResult merged = cad::build(view.document());
+    CHECK(merged.ok() && merged.scene.parts.size() == 2);
+    CHECK(view.undo() && view.document().blocks[0].type == "cube" && view.document().blocks[0].merges.size() == 1);
+    CHECK(!view.applyMerge({0}, 3) && !view.applyMerge({7}, 0));
+    view.setDocument({});
+    view.addBlock(QStringLiteral("cube"));
+    view.addBlock(QStringLiteral("sphere"));
+    view.blockAt({0})->modifiers.push_back(cad::makeModifier("extrude"));
+    view.blockAt({0})->modifiers.push_back(cad::makeModifier("move"));
+    view.setDocument(view.document());
+    flush();
+    CHECK(!view.applyModifier({0}, 5) && !view.applyModifier({4}, 0));
+    view.blockAt({0})->modifiers[0].selection.indices = {99};
+    CHECK(!view.applyModifier({0}, 0) && view.document().blocks[0].type == "cube");
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     app::Language::instance().install(app::Language::prepare(app::Language::directory(), QStringLiteral("id")));
     testAddAndEdit();
     testUniformFields();
     testFocusAndPick();
+    testDuplicateAndMerge();
+    testApplyAndHistory();
     testRemove();
     testChildren();
     testModifiers();

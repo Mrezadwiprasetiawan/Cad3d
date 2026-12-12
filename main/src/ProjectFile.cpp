@@ -73,6 +73,19 @@ QJsonObject blockToJson(const cad::Block& block) {
     QJsonObject object;
     object.insert(QStringLiteral("type"), QString::fromStdString(block.type));
     object.insert(QStringLiteral("name"), QString::fromStdString(block.name));
+    if (block.id > 0)
+        object.insert(QStringLiteral("id"), block.id);
+    if (!block.merges.empty()) {
+        QJsonArray merges;
+        for (const cad::MergeRef& ref : block.merges) {
+            QJsonObject m;
+            m.insert(QStringLiteral("target"), ref.target);
+            if (ref.removeHidden)
+                m.insert(QStringLiteral("removeHidden"), true);
+            merges.append(m);
+        }
+        object.insert(QStringLiteral("merge"), merges);
+    }
     if (block.collapsed)
         object.insert(QStringLiteral("collapsed"), true);
     object.insert(QStringLiteral("values"), valuesToJson(block.values));
@@ -203,6 +216,20 @@ bool blockFromJson(const QJsonValue& value, int depth, cad::Block& block, QStrin
         }
     }
 
+    block.id = object.value(QStringLiteral("id")).toInt(0);
+    if (object.contains(QStringLiteral("merge"))) {
+        const QJsonValue merges = object.value(QStringLiteral("merge"));
+        if (!merges.isArray())
+            return fail(QStringLiteral("daftar merge tidak valid"));
+        for (const QJsonValue item : merges.toArray()) {
+            if (!item.isObject())
+                return fail(QStringLiteral("entri merge tidak valid"));
+            const QJsonObject m = item.toObject();
+            block.merges.push_back({m.value(QStringLiteral("target")).toInt(0),
+                                    m.value(QStringLiteral("removeHidden")).toBool(false)});
+        }
+    }
+
     if (object.contains(QStringLiteral("mesh"))) {
         auto mesh = std::make_shared<cad::Mesh>();
         if (!object.value(QStringLiteral("mesh")).isObject() ||
@@ -276,6 +303,7 @@ bool parseProject(const QByteArray& data, cad::Document& document, QString* erro
             return false;
         result.blocks.push_back(std::move(block));
     }
+    cad::ensureBlockIds(result);
     if (root.contains(QStringLiteral("library"))) {
         if (!root.value(QStringLiteral("library")).isArray())
             return fail(QStringLiteral("pustaka mesh tidak valid"));

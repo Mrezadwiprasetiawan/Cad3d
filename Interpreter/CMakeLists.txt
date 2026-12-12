@@ -7,6 +7,7 @@ add_library(interpreter STATIC
     src/shapes.h
     src/shapes.cpp
     src/mesh_ops.cpp
+    src/merge.cpp
     src/selection.cpp
     src/blocks.cpp
     src/modifiers.cpp
@@ -22,3 +23,7 @@ target_link_libraries(interpreter PRIVATE cad-warnings)
 add_executable(interpreter-test tests/interpreter-test.cpp)
 target_link_libraries(interpreter-test PRIVATE interpreter cad-warnings)
 add_test(NAME interpreter-test COMMAND interpreter-test)
+
+add_executable(merge-test tests/merge-test.cpp)
+target_link_libraries(merge-test PRIVATE interpreter cad-warnings)
+add_test(NAME merge-test COMMAND merge-test)

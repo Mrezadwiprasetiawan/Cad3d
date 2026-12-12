@@ -181,19 +181,34 @@ void captureScreens(ui::SessionHost& host, app::MainSession* session, const QStr
         session->tabs()->openMenu(session->geometryTab());
     });
     QTimer::singleShot(12400, &host, [save] { save(QStringLiteral("main-library.png")); });
-    QTimer::singleShot(12500, &host, [session] { Q_EMIT session->tabs()->tabTriggered(session->settingsTab()); });
-    QTimer::singleShot(13100, &host, [save] { save(QStringLiteral("main-settings.png")); });
-    QTimer::singleShot(13200, &host, [&host] {
+    QTimer::singleShot(12420, &host, [session] {
+        cad::Document doc;
+        cad::Block a = cad::makeBlock("cube");
+        a.id = 1;
+        a.name = "Dasar";
+        cad::Block b = cad::makeBlock("sphere");
+        b.id = 2;
+        cad::setParam(b, "pos.x", 6);
+        cad::setParam(b, "pos.y", 4);
+        cad::setParam(b, "pos.z", 9);
+        a.merges.push_back({2, false});
+        doc.blocks = {a, b};
+        session->geometryView()->setDocument(doc);
+    });
+    QTimer::singleShot(13000, &host, [save] { save(QStringLiteral("main-merge.png")); });
+    QTimer::singleShot(13200, &host, [session] { Q_EMIT session->tabs()->tabTriggered(session->settingsTab()); });
+    QTimer::singleShot(13800, &host, [save] { save(QStringLiteral("main-settings.png")); });
+    QTimer::singleShot(13900, &host, [&host] {
         if (auto* settings = qobject_cast<app::SettingsSession*>(host.current()))
             settings->languageChoice()->indexChanged(0);
     });
-    QTimer::singleShot(14000, &host, [save] { save(QStringLiteral("main-english.png")); });
-    QTimer::singleShot(14100, &host, [&host] {
+    QTimer::singleShot(14700, &host, [save] { save(QStringLiteral("main-english.png")); });
+    QTimer::singleShot(14800, &host, [&host] {
         if (auto* settings = qobject_cast<app::SettingsSession*>(host.current()))
             settings->goBack();
     });
-    QTimer::singleShot(15600, &host, [save] { save(QStringLiteral("main-back.png")); });
-    QTimer::singleShot(15700, &host, [] { QCoreApplication::exit(0); });
+    QTimer::singleShot(16300, &host, [save] { save(QStringLiteral("main-back.png")); });
+    QTimer::singleShot(17300, &host, [] { QCoreApplication::exit(0); });
 }
 
 }  // namespace

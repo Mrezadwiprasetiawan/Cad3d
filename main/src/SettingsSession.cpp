@@ -1,6 +1,7 @@
 #include <app/SettingsSession.h>
 
 #include <app/FontSettings.h>
+#include <app/HistorySettings.h>
 #include <app/Language.h>
 
 #include <ui/ChoiceField.h>
@@ -100,7 +101,28 @@ SettingsSession::SettingsSession(QObject* parent) : ui::Session(parent) {
     fontReset_->setCursor(Qt::PointingHandCursor);
     sizeRow->add(fontReset_);
     sizeRow->addStretch();
+
+    ui::View* history = addSection(page, historyTitle_);
+    historyHint_ = history->emplace<QLabel>(QString());
+    historyHint_->setWordWrap(true);
+    historyHint_->setEnabled(false);
+    historyLengthCaption_ = history->emplace<QLabel>(QString());
+    auto* lengthRow = history->emplace<ui::View>(ui::View::Orientation::Horizontal);
+    lengthRow->setPadding(0);
+    lengthRow->setSpacing(6);
+    historyLength_ = new ui::NumberField(ui::NumberField::Kind::Int);
+    historyLength_->setObjectName(QStringLiteral("historyLength"));
+    historyLength_->setRange(0, HistorySettings::kMaxLength);
+    historyLength_->setMaximumWidth(100);
+    lengthRow->add(historyLength_);
+    lengthRow->addStretch();
     page->addStretch();
+
+    connect(historyLength_, &ui::NumberField::valueChanged, this, [this](double value) {
+        if (!historyRefreshing_)
+            HistorySettings::instance().setLength(static_cast<int>(value));
+    });
+    connect(&HistorySettings::instance(), &HistorySettings::changed, this, [this] { refreshHistory(); });
 
     connect(fontPath_, &QLineEdit::editingFinished, this, [this] { commitFontPath(); });
     connect(fontBrowse_, &QToolButton::clicked, this, [this] { browseFont(); });
@@ -119,6 +141,7 @@ SettingsSession::SettingsSession(QObject* parent) : ui::Session(parent) {
         retranslate();
         refreshLanguages();
         refreshFont();
+        refreshHistory();
     });
     connect(&Language::instance(), &Language::loadingChanged, this, [this](bool loading) { view()->setBusy(loading); });
 
@@ -128,6 +151,7 @@ SettingsSession::SettingsSession(QObject* parent) : ui::Session(parent) {
     retranslate();
     refreshLanguages();
     refreshFont();
+    refreshHistory();
     view()->setBusy(Language::instance().isLoading());
 }
 
@@ -143,6 +167,9 @@ void SettingsSession::retranslate() {
     fontBrowse_->setText(translate("settings.font.browse"));
     fontSizeCaption_->setText(translate("settings.font.size"));
     fontReset_->setText(translate("settings.font.reset"));
+    historyTitle_->setText(translate("settings.history"));
+    historyHint_->setText(translate("settings.history.hint"));
+    historyLengthCaption_->setText(translate("settings.history.length"));
 }
 
 void SettingsSession::commitFontPath() {
@@ -192,6 +219,12 @@ void SettingsSession::refreshFont() {
     QPalette palette = fontStatus_->palette();
     palette.setColor(QPalette::WindowText, fontError_ ? ui::Theme::current().danger : ui::Theme::current().textMuted);
     fontStatus_->setPalette(palette);
+}
+
+void SettingsSession::refreshHistory() {
+    historyRefreshing_ = true;
+    historyLength_->setValue(HistorySettings::instance().length());
+    historyRefreshing_ = false;
 }
 
 void SettingsSession::refreshLanguages() {

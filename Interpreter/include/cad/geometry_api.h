@@ -114,12 +114,19 @@ struct EvalResult {
     }
 };
 
+struct MergeRef {
+    int target = 0;
+    bool removeHidden = false;
+};
+
 struct Block {
+    int id = 0;
     std::string type;
     std::string name;
     std::vector<double> values;
     std::shared_ptr<const Mesh> mesh;
     std::vector<Modifier> modifiers;
+    std::vector<MergeRef> merges;
     std::vector<Block> children;
     bool collapsed = false;
 };

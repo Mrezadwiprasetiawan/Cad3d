@@ -25,8 +25,14 @@ class BlockCard : public ui::View {
     Q_OBJECT
 
 public:
+    struct MergeTarget {
+        int id = 0;
+        QString label;
+    };
+
     BlockCard(const cad::BlockType& type, const cad::Block& block, int number,
-              const std::vector<cad::LibraryMesh>& library = {}, QWidget* parent = nullptr);
+              const std::vector<cad::LibraryMesh>& library = {}, const std::vector<MergeTarget>& targets = {},
+              QWidget* parent = nullptr);
 
     bool isCollapsed() const { return collapsed_; }
     void setSelectionInfo(int modifier, const QStringList& texts);
@@ -40,8 +46,15 @@ signals:
     void collapseToggled(bool collapsed);
     void childRequested(const QString& typeId);
     void bakeRequested();
+    void duplicateRequested();
+    void mergeAddRequested();
+    void mergeRemoveRequested(int index);
+    void mergeApplyRequested(int index);
+    void mergeTargetChanged(int index, int targetId);
+    void mergeForceChanged(int index, bool force);
     void modifierAddRequested(const QString& typeId);
     void modifierRemoveRequested(int index);
+    void modifierApplyRequested(int index);
     void modifierValueEdited(int modifier, int param, double value);
     void modifierKindChanged(int modifier, int kind);
     void modifierElementAdded(int modifier);
@@ -62,6 +75,7 @@ private:
     void addRow(ui::View* body, const std::vector<cad::ParamDesc>& params, const std::vector<double>& values,
                 int begin, int end, const EditFn& onEdit);
     void addModifiers(ui::View* body, const cad::Block& block);
+    void addMerges(ui::View* body, const cad::Block& block, const std::vector<MergeTarget>& targets);
     void addSelectionEditor(ui::View* entry, int modifier, const cad::ModifierType& type,
                             const cad::Selection& selection);
     void fillSelectionRows(int modifier);

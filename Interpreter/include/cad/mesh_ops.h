@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <initializer_list>
+#include <string>
 
 namespace cad {
 
@@ -21,6 +22,18 @@ struct SubdivisionOptions {
 };
 
 Mesh bakeTransform(const Mesh& mesh, const float transform[16]);
+
+struct MergeOptions {
+    bool removeHidden = false;
+};
+
+struct MergeReport {
+    bool concatenated = false;
+};
+
+bool isClosedMesh(const Mesh& mesh);
+std::string mergeMeshes(Mesh& target, const Mesh& other, const MergeOptions& options = {},
+                        MergeReport* report = nullptr);
 
 void subdivide(Mesh& mesh, const SubdivisionOptions& options);
 
