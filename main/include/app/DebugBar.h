@@ -25,6 +25,8 @@ private:
     QCheckBox* axis_;
     QCheckBox* scale_;
     QCheckBox* xray_;
+    QCheckBox* vertices_;
+    QCheckBox* edges_;
 };
 
 }  // namespace app

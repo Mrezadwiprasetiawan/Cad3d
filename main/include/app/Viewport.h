@@ -21,6 +21,8 @@ struct ViewportOptions {
     bool axisIndicator = true;
     bool cameraScale = false;
     bool xray = false;
+    bool vertices = false;
+    bool edges = false;
 
     bool operator==(const ViewportOptions&) const = default;
 };
@@ -96,6 +98,8 @@ private:
     QOpenGLFunctions_3_3_Core gl_;
     QOpenGLShaderProgram meshProgram_;
     QOpenGLShaderProgram lineProgram_;
+    QOpenGLShaderProgram edgeProgram_;
+    QOpenGLShaderProgram pointProgram_;
     std::vector<std::unique_ptr<GpuPart>> parts_;
 
     QOpenGLShaderProgram gridProgram_;

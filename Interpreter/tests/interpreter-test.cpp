@@ -796,7 +796,66 @@ void testApplyModifiers() {
     CHECK(!cad::applyModifiers(bad, 0).empty() && !cad::applyModifiers(bad, 9).empty());
 }
 
+void testMergeVertices() {
+    cad::Document doc;
+    cad::Block cube = cad::makeBlock("cube");
+    cube.modifiers = {selectionModifier("merge_vertices", cad::SelectionKind::Vertex, {0, 1}, {0.0})};
+    doc.blocks.push_back(cube);
+    auto result = cad::build(doc);
+    CHECK(result.ok() && result.scene.parts.size() == 1);
+    const cad::Mesh& merged = result.scene.parts[0].mesh;
+    CHECK(merged.positions.size() == 7 * 3);
+    CHECK(merged.faceSizes.size() == 6);
+    cad::Document plain;
+    plain.blocks.push_back(cad::makeBlock("cube"));
+    const double full = signedVolume(cad::build(plain).scene.parts[0].mesh);
+    CHECK(signedVolume(merged) > 0.0 && signedVolume(merged) < full);
+
+    doc.blocks[0].modifiers[0].selection.indices = {0, 0};
+    result = cad::build(doc);
+    CHECK(result.ok() && result.scene.parts[0].mesh.positions.size() == 8 * 3);
+    CHECK(result.scene.parts[0].highlights.size() == 2 && result.selections.size() == 1 &&
+          result.selections[0].texts.size() == 2);
+    bool warned = false;
+    for (const auto& d : result.diagnostics)
+        warned = warned || d.severity == cad::Severity::Warning;
+    CHECK(warned);
+    doc.blocks[0].modifiers[0].selection.indices = {0};
+    result = cad::build(doc);
+    CHECK(result.ok() && result.scene.parts[0].highlights.size() == 1);
+    doc.blocks[0].modifiers[0].selection.indices = {0, 1, 2, 3};
+    doc.blocks[0].modifiers[0].values = {1.0};
+    result = cad::build(doc);
+    CHECK(result.ok() && result.scene.parts[0].mesh.positions.size() == 5 * 3);
+}
+
+void testRemoveConnect() {
+    auto run = [](const char* type, cad::SelectionKind kind, std::vector<int> indices) {
+        cad::Document doc;
+        cad::Block cube = cad::makeBlock("cube");
+        cube.modifiers = {selectionModifier(type, kind, std::move(indices), {})};
+        doc.blocks.push_back(cube);
+        return cad::build(doc);
+    };
+    auto result = run("remove", cad::SelectionKind::Face, {0});
+    CHECK(result.ok() && result.scene.parts[0].mesh.faceSizes.size() == 5);
+    result = run("remove", cad::SelectionKind::Vertex, {0});
+    CHECK(result.ok() && result.scene.parts[0].mesh.faceSizes.size() == 3 &&
+          result.scene.parts[0].mesh.positions.size() == 7 * 3);
+    result = run("remove", cad::SelectionKind::Edge, {0});
+    CHECK(result.ok() && result.scene.parts[0].mesh.faceSizes.size() == 4);
+
+    result = run("connect", cad::SelectionKind::Vertex, {4, 6});
+    CHECK(result.ok() && result.scene.parts[0].mesh.faceSizes.size() == 7);
+    result = run("connect", cad::SelectionKind::Vertex, {4, 5});
+    CHECK(!result.ok());
+    result = run("connect", cad::SelectionKind::Vertex, {0, 6});
+    CHECK(!result.ok());
+}
+
 int main() {
+    testRemoveConnect();
+    testMergeVertices();
     testApplyModifiers();
     testBake();
     testRegistry();

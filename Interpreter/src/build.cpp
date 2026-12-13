@@ -282,6 +282,30 @@ struct Builder {
                 failed = true;
                 break;
             }
+            const auto describeAll = [&] {
+                for (const int element : selection.indices) {
+                    info.texts.push_back(describeElement(part.mesh, selection.kind, element));
+                    info.elements.push_back(describeElementData(part.mesh, selection.kind, element));
+                    Highlight h = makeHighlight(part.mesh, selection.kind, element);
+                    h.modifier = static_cast<int>(m);
+                    if (!h.positions.empty())
+                        part.highlights.push_back(std::move(h));
+                }
+            };
+            if (modifierType->minSelection > 0) {
+                std::set<int> distinct(selection.indices.begin(), selection.indices.end());
+                if (static_cast<int>(distinct.size()) < modifierType->minSelection) {
+                    result.diagnostics.push_back(
+                        {Severity::Warning, index,
+                         prefix + "pilih minimal " + std::to_string(modifierType->minSelection) +
+                             " elemen berbeda; modifier dilewati"});
+                    describeAll();
+                    infos.push_back(std::move(info));
+                    continue;
+                }
+            }
+            if (modifierType->reindexes)
+                describeAll();
             const std::string problem = modifierType->applySelected(part.mesh, modifierView, selection);
             if (!problem.empty()) {
                 infos.push_back(std::move(info));
@@ -290,14 +314,8 @@ struct Builder {
                 break;
             }
             ensureFaces(part.mesh);
-            for (const int element : selection.indices) {
-                info.texts.push_back(describeElement(part.mesh, selection.kind, element));
-                info.elements.push_back(describeElementData(part.mesh, selection.kind, element));
-                Highlight h = makeHighlight(part.mesh, selection.kind, element);
-                h.modifier = static_cast<int>(m);
-                if (!h.positions.empty())
-                    part.highlights.push_back(std::move(h));
-            }
+            if (!modifierType->reindexes)
+                describeAll();
             infos.push_back(std::move(info));
         }
         for (SelectionInfo& info : infos)

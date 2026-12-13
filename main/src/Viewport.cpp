@@ -5,6 +5,7 @@
 #include <ui/Theme.h>
 
 #include <QMouseEvent>
+#include <QVector2D>
 #include <QWheelEvent>
 #include <QtMath>
 
@@ -12,6 +13,8 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <set>
+#include <utility>
 
 namespace app {
 
@@ -149,6 +152,89 @@ void main() {
 }
 )";
 
+const char* const kEdgeVertex = R"(#version 330 core
+layout(location = 0) in vec3 endA;
+layout(location = 1) in vec3 endB;
+uniform mat4 mvp;
+uniform vec2 viewport;
+uniform float width;
+uniform float bias;
+out vec2 local;
+flat out float segmentLength;
+void main() {
+    vec4 pa = mvp * vec4(endA, 1.0);
+    vec4 pb = mvp * vec4(endB, 1.0);
+    const float eps = 1e-4;
+    local = vec2(0.0);
+    segmentLength = 0.0;
+    if (pa.w < eps && pb.w < eps) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+    }
+    if (pa.w < eps)
+        pa = mix(pa, pb, (eps - pa.w) / (pb.w - pa.w));
+    else if (pb.w < eps)
+        pb = mix(pb, pa, (eps - pb.w) / (pa.w - pb.w));
+    vec2 sa = pa.xy / pa.w * viewport * 0.5;
+    vec2 sb = pb.xy / pb.w * viewport * 0.5;
+    vec2 d = sb - sa;
+    float len = length(d);
+    vec2 dir = len > 1e-6 ? d / len : vec2(1.0, 0.0);
+    vec2 normal = vec2(-dir.y, dir.x);
+    bool atEnd = (gl_VertexID & 1) != 0;
+    float side = (gl_VertexID & 2) != 0 ? 1.0 : -1.0;
+    float reach = width * 0.5 + 1.0;
+    vec4 p = atEnd ? pb : pa;
+    float along = atEnd ? reach : -reach;
+    vec2 offset = normal * side * reach + dir * along;
+    gl_Position = vec4(p.xy + offset * 2.0 / viewport * p.w, p.z - bias * p.w, p.w);
+    local = vec2((atEnd ? len : 0.0) + along, side * reach);
+    segmentLength = len;
+}
+)";
+
+const char* const kEdgeFragment = R"(#version 330 core
+uniform vec4 color;
+uniform float width;
+in vec2 local;
+flat in float segmentLength;
+out vec4 fragColor;
+void main() {
+    float dx = max(max(-local.x, 0.0), local.x - segmentLength);
+    float dist = length(vec2(dx, local.y));
+    float a = clamp(width * 0.5 + 0.5 - dist, 0.0, 1.0);
+    if (a <= 0.0)
+        discard;
+    fragColor = vec4(color.rgb, color.a * a);
+}
+)";
+
+const char* const kPointVertex = R"(#version 330 core
+layout(location = 0) in vec3 position;
+uniform mat4 mvp;
+uniform float size;
+uniform float bias;
+void main() {
+    vec4 p = mvp * vec4(position, 1.0);
+    p.z -= bias * p.w;
+    gl_Position = p;
+    gl_PointSize = size + 2.0;
+}
+)";
+
+const char* const kPointFragment = R"(#version 330 core
+uniform vec4 color;
+uniform float size;
+out vec4 fragColor;
+void main() {
+    float r = length(gl_PointCoord * 2.0 - 1.0) * (size * 0.5 + 1.0);
+    float a = clamp(size * 0.5 + 0.5 - r, 0.0, 1.0);
+    if (a <= 0.0)
+        discard;
+    fragColor = vec4(color.rgb, color.a * a);
+}
+)";
+
 QVector4D toVector(const QColor& c) {
     return QVector4D(c.redF(), c.greenF(), c.blueF(), c.alphaF());
 }
@@ -161,6 +247,34 @@ QMatrix4x4 columnMajor(const float* values) {
     return m;
 }
 
+std::vector<float> edgeSegments(const cad::Mesh& mesh) {
+    std::set<std::pair<uint32_t, uint32_t>> seen;
+    std::vector<float> out;
+    const size_t vertexCount = mesh.positions.size() / 3;
+    auto add = [&](uint32_t a, uint32_t b) {
+        if (a == b || a >= vertexCount || b >= vertexCount)
+            return;
+        if (!seen.insert({std::min(a, b), std::max(a, b)}).second)
+            return;
+        for (uint32_t v : {a, b})
+            for (size_t k = 0; k < 3; ++k)
+                out.push_back(mesh.positions[v * 3 + k]);
+    };
+    size_t offset = 0;
+    for (uint32_t size : mesh.faceSizes) {
+        if (offset + size > mesh.faceIndices.size())
+            break;
+        for (uint32_t i = 0; i < size; ++i)
+            add(mesh.faceIndices[offset + i], mesh.faceIndices[offset + (i + 1) % size]);
+        offset += size;
+    }
+    if (mesh.faceSizes.empty())
+        for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3)
+            for (size_t k = 0; k < 3; ++k)
+                add(mesh.indices[i + k], mesh.indices[i + (k + 1) % 3]);
+    return out;
+}
+
 }  // namespace
 
 struct Viewport::GpuPart {
@@ -168,6 +282,10 @@ struct Viewport::GpuPart {
     QOpenGLBuffer vertices{QOpenGLBuffer::VertexBuffer};
     QOpenGLBuffer indices{QOpenGLBuffer::IndexBuffer};
     GLsizei indexCount = 0;
+    GLsizei vertexCount = 0;
+    std::unique_ptr<QOpenGLVertexArrayObject> edgeVao;
+    QOpenGLBuffer edgeBuffer{QOpenGLBuffer::VertexBuffer};
+    GLsizei edgeCount = 0;
     QMatrix4x4 model;
     QVector4D color;
 
@@ -178,6 +296,10 @@ struct Viewport::GpuPart {
             vertices.destroy();
         if (indices.isCreated())
             indices.destroy();
+        if (edgeVao)
+            edgeVao->destroy();
+        if (edgeBuffer.isCreated())
+            edgeBuffer.destroy();
     }
 };
 
@@ -288,12 +410,19 @@ void Viewport::initializeGL() {
     ok = lineProgram_.addShaderFromSourceCode(QOpenGLShader::Vertex, kLineVertex) && ok;
     ok = lineProgram_.addShaderFromSourceCode(QOpenGLShader::Fragment, kLineFragment) && ok;
     ok = lineProgram_.link() && ok;
+    ok = edgeProgram_.addShaderFromSourceCode(QOpenGLShader::Vertex, kEdgeVertex) && ok;
+    ok = edgeProgram_.addShaderFromSourceCode(QOpenGLShader::Fragment, kEdgeFragment) && ok;
+    ok = edgeProgram_.link() && ok;
+    ok = pointProgram_.addShaderFromSourceCode(QOpenGLShader::Vertex, kPointVertex) && ok;
+    ok = pointProgram_.addShaderFromSourceCode(QOpenGLShader::Fragment, kPointFragment) && ok;
+    ok = pointProgram_.link() && ok;
     ok = gridProgram_.addShaderFromSourceCode(QOpenGLShader::Vertex, kGridVertex) && ok;
     ok = gridProgram_.addShaderFromSourceCode(QOpenGLShader::Fragment, kGridFragment) && ok;
     ok = gridProgram_.link() && ok;
     if (!ok) {
-        qWarning("Viewport: shader gagal: %s %s %s", qPrintable(meshProgram_.log()),
-                 qPrintable(lineProgram_.log()), qPrintable(gridProgram_.log()));
+        qWarning("Viewport: shader gagal: %s %s %s %s %s", qPrintable(meshProgram_.log()),
+                 qPrintable(lineProgram_.log()), qPrintable(gridProgram_.log()),
+                 qPrintable(edgeProgram_.log()), qPrintable(pointProgram_.log()));
         glFailed_ = true;
         return;
     }
@@ -354,6 +483,27 @@ void Viewport::uploadScene() {
         gpu->vao->release();
         gpu->vertices.release();
         gpu->indices.release();
+
+        gpu->vertexCount = static_cast<GLsizei>(vertexCount);
+        const std::vector<float> segments = edgeSegments(mesh);
+        gpu->edgeCount = static_cast<GLsizei>(segments.size() / 6);
+        if (gpu->edgeCount > 0) {
+            gpu->edgeVao = std::make_unique<QOpenGLVertexArrayObject>();
+            gpu->edgeVao->create();
+            gpu->edgeVao->bind();
+            gpu->edgeBuffer.create();
+            gpu->edgeBuffer.bind();
+            gpu->edgeBuffer.allocate(segments.data(),
+                                     static_cast<int>(segments.size() * sizeof(float)));
+            for (GLuint slot = 0; slot < 2; ++slot) {
+                gl_.glEnableVertexAttribArray(slot);
+                gl_.glVertexAttribPointer(slot, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float),
+                                          reinterpret_cast<const void*>(slot * 3 * sizeof(float)));
+                gl_.glVertexAttribDivisor(slot, 1);
+            }
+            gpu->edgeVao->release();
+            gpu->edgeBuffer.release();
+        }
 
         gpu->indexCount = static_cast<GLsizei>(mesh.indices.size());
         gpu->model = columnMajor(part.transform);
@@ -469,6 +619,49 @@ void Viewport::paintGL() {
         gl_.glEnable(GL_DEPTH_TEST);
         gl_.glDepthMask(GL_TRUE);
         lineProgram_.release();
+    }
+
+    if (options_.edges || options_.vertices) {
+        const float dpr = static_cast<float>(devicePixelRatioF());
+        const QVector2D pixels(width() * dpr, height() * dpr);
+        const QVector4D black(0.0f, 0.0f, 0.0f, 1.0f);
+        if (options_.xray)
+            gl_.glDisable(GL_DEPTH_TEST);
+        gl_.glEnable(GL_BLEND);
+        gl_.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        if (options_.edges) {
+            edgeProgram_.bind();
+            edgeProgram_.setUniformValue("viewport", pixels);
+            edgeProgram_.setUniformValue("width", 2.5f * dpr);
+            edgeProgram_.setUniformValue("bias", 0.0003f);
+            edgeProgram_.setUniformValue("color", black);
+            for (const auto& part : parts_) {
+                if (!part->edgeVao)
+                    continue;
+                edgeProgram_.setUniformValue("mvp", projection * view * part->model);
+                part->edgeVao->bind();
+                gl_.glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, part->edgeCount);
+                part->edgeVao->release();
+            }
+            edgeProgram_.release();
+        }
+        if (options_.vertices) {
+            gl_.glEnable(GL_PROGRAM_POINT_SIZE);
+            pointProgram_.bind();
+            pointProgram_.setUniformValue("size", 7.0f * dpr);
+            pointProgram_.setUniformValue("bias", 0.0012f);
+            pointProgram_.setUniformValue("color", black);
+            for (const auto& part : parts_) {
+                pointProgram_.setUniformValue("mvp", projection * view * part->model);
+                part->vao->bind();
+                gl_.glDrawArrays(GL_POINTS, 0, part->vertexCount);
+                part->vao->release();
+            }
+            pointProgram_.release();
+            gl_.glDisable(GL_PROGRAM_POINT_SIZE);
+        }
+        gl_.glDisable(GL_BLEND);
+        gl_.glEnable(GL_DEPTH_TEST);
     }
 
     drawGrid(view, projection);

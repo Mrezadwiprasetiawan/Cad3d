@@ -43,6 +43,12 @@ int main(int argc, char** argv) {
     CHECK(emitted == 3);
     CHECK(!last.axisIndicator && last.cameraScale && last.xray);
 
+    CHECK(!bar.options().vertices && !bar.options().edges);
+    bar.findChild<QCheckBox*>(QStringLiteral("vertices"))->setChecked(true);
+    bar.findChild<QCheckBox*>(QStringLiteral("edges"))->setChecked(true);
+    CHECK(emitted == 5);
+    CHECK(last.vertices && last.edges && last.xray);
+
     if (failures == 0)
         std::puts("debug-bar-test: ok");
     return failures == 0 ? 0 : 1;

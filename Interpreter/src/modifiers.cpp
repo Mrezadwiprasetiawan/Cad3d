@@ -136,6 +136,214 @@ std::string extrudeApply(Mesh& mesh, const ParamView& v, const Selection& select
     return {};
 }
 
+std::string mergeVerticesApply(Mesh& mesh, const ParamView& v, const Selection& selection) {
+    std::vector<uint32_t> verts = selectionVertices(mesh, selection);
+    if (verts.size() < 2)
+        return "pilih minimal dua titik berbeda untuk digabung";
+    ensureFaces(mesh);
+
+    const std::size_t vertexCount = mesh.positions.size() / 3;
+    const int mode = v.integer("mode");
+    double target[3] = {0, 0, 0};
+    if (mode == 0) {
+        for (const uint32_t vertex : verts)
+            for (uint32_t k = 0; k < 3; ++k)
+                target[k] += mesh.positions[vertex * 3 + k];
+        for (double& c : target)
+            c /= static_cast<double>(verts.size());
+    } else {
+        const uint32_t source = static_cast<uint32_t>(
+            mode == 1 ? selection.indices.front() : selection.indices.back());
+        for (uint32_t k = 0; k < 3; ++k)
+            target[k] = mesh.positions[source * 3 + k];
+    }
+
+    const uint32_t keeper = *std::min_element(verts.begin(), verts.end());
+    std::vector<uint32_t> remap(vertexCount);
+    for (std::size_t i = 0; i < vertexCount; ++i)
+        remap[i] = static_cast<uint32_t>(i);
+    for (const uint32_t vertex : verts)
+        remap[vertex] = keeper;
+    for (uint32_t k = 0; k < 3; ++k)
+        mesh.positions[keeper * 3 + k] = static_cast<float>(target[k]);
+
+    std::vector<uint32_t> sizes, corners;
+    std::size_t cursor = 0;
+    for (const uint32_t size : mesh.faceSizes) {
+        std::vector<uint32_t> ring;
+        for (uint32_t i = 0; i < size; ++i) {
+            const uint32_t vertex = remap[mesh.faceIndices[cursor + i]];
+            if (ring.empty() || ring.back() != vertex)
+                ring.push_back(vertex);
+        }
+        while (ring.size() > 1 && ring.front() == ring.back())
+            ring.pop_back();
+        cursor += size;
+        if (ring.size() < 3)
+            continue;
+        sizes.push_back(static_cast<uint32_t>(ring.size()));
+        corners.insert(corners.end(), ring.begin(), ring.end());
+    }
+    if (sizes.empty())
+        return "penggabungan titik menghapus semua wajah";
+
+    std::vector<bool> removed(vertexCount, false);
+    for (const uint32_t vertex : verts)
+        if (vertex != keeper)
+            removed[vertex] = true;
+    std::vector<uint32_t> renumber(vertexCount, 0);
+    std::vector<float> positions;
+    uint32_t next = 0;
+    for (std::size_t i = 0; i < vertexCount; ++i) {
+        if (removed[i])
+            continue;
+        renumber[i] = next++;
+        positions.insert(positions.end(), mesh.positions.begin() + static_cast<std::ptrdiff_t>(i * 3),
+                         mesh.positions.begin() + static_cast<std::ptrdiff_t>(i * 3 + 3));
+    }
+    for (uint32_t& corner : corners)
+        corner = renumber[corner];
+
+    mesh.positions = std::move(positions);
+    mesh.faceSizes = std::move(sizes);
+    mesh.faceIndices = std::move(corners);
+    mesh.normals.clear();
+    triangulate(mesh);
+    return {};
+}
+
+using Rings = std::vector<std::vector<uint32_t>>;
+
+Rings toRings(const Mesh& mesh) {
+    Rings rings;
+    std::size_t cursor = 0;
+    for (const uint32_t size : mesh.faceSizes) {
+        rings.emplace_back(mesh.faceIndices.begin() + static_cast<std::ptrdiff_t>(cursor),
+                           mesh.faceIndices.begin() + static_cast<std::ptrdiff_t>(cursor + size));
+        cursor += size;
+    }
+    return rings;
+}
+
+void fromRings(Mesh& mesh, const Rings& rings) {
+    const std::size_t vertexCount = mesh.positions.size() / 3;
+    std::vector<uint32_t> renumber(vertexCount, 0);
+    std::vector<bool> used(vertexCount, false);
+    for (const auto& ring : rings)
+        for (const uint32_t vertex : ring)
+            used[vertex] = true;
+    std::vector<float> positions;
+    uint32_t next = 0;
+    for (std::size_t i = 0; i < vertexCount; ++i) {
+        if (!used[i])
+            continue;
+        renumber[i] = next++;
+        positions.insert(positions.end(), mesh.positions.begin() + static_cast<std::ptrdiff_t>(i * 3),
+                         mesh.positions.begin() + static_cast<std::ptrdiff_t>(i * 3 + 3));
+    }
+    mesh.faceSizes.clear();
+    mesh.faceIndices.clear();
+    for (const auto& ring : rings) {
+        mesh.faceSizes.push_back(static_cast<uint32_t>(ring.size()));
+        for (const uint32_t vertex : ring)
+            mesh.faceIndices.push_back(renumber[vertex]);
+    }
+    mesh.positions = std::move(positions);
+    mesh.normals.clear();
+    triangulate(mesh);
+}
+
+std::string removeApply(Mesh& mesh, const ParamView&, const Selection& selection) {
+    ensureFaces(mesh);
+    Rings rings = toRings(mesh);
+    std::vector<bool> drop(rings.size(), false);
+
+    if (selection.kind == SelectionKind::Face) {
+        for (const int face : selection.indices)
+            drop[static_cast<std::size_t>(face)] = true;
+    } else if (selection.kind == SelectionKind::Vertex) {
+        std::vector<bool> chosen(mesh.positions.size() / 3, false);
+        for (const int vertex : selection.indices)
+            chosen[static_cast<std::size_t>(vertex)] = true;
+        for (std::size_t f = 0; f < rings.size(); ++f)
+            for (const uint32_t vertex : rings[f])
+                if (chosen[vertex])
+                    drop[f] = true;
+    } else {
+        const auto edges = uniqueEdges(mesh);
+        for (const int index : selection.indices) {
+            const auto& edge = edges[static_cast<std::size_t>(index)];
+            for (std::size_t f = 0; f < rings.size(); ++f)
+                for (std::size_t i = 0; i < rings[f].size(); ++i) {
+                    const uint32_t a = rings[f][i], b = rings[f][(i + 1) % rings[f].size()];
+                    if ((a == edge[0] && b == edge[1]) || (a == edge[1] && b == edge[0]))
+                        drop[f] = true;
+                }
+        }
+    }
+
+    Rings kept;
+    for (std::size_t f = 0; f < rings.size(); ++f)
+        if (!drop[f])
+            kept.push_back(rings[f]);
+    if (kept.empty())
+        return "penghapusan membuang semua wajah";
+    fromRings(mesh, kept);
+    return {};
+}
+
+std::string connectApply(Mesh& mesh, const ParamView&, const Selection& selection) {
+    std::vector<int> order;
+    for (const int vertex : selection.indices)
+        if (order.empty() || order.back() != vertex)
+            order.push_back(vertex);
+    if (order.size() < 2)
+        return "pilih minimal dua titik untuk dihubungkan";
+    ensureFaces(mesh);
+    Rings rings = toRings(mesh);
+
+    for (std::size_t k = 0; k + 1 < order.size(); ++k) {
+        const auto a = static_cast<uint32_t>(order[k]);
+        const auto b = static_cast<uint32_t>(order[k + 1]);
+        bool split = false, adjacent = false;
+        for (std::size_t f = 0; f < rings.size() && !split; ++f) {
+            const auto& ring = rings[f];
+            const auto ia = std::find(ring.begin(), ring.end(), a);
+            const auto ib = std::find(ring.begin(), ring.end(), b);
+            if (ia == ring.end() || ib == ring.end())
+                continue;
+            const std::size_t n = ring.size();
+            const std::size_t i = static_cast<std::size_t>(ia - ring.begin());
+            const std::size_t j = static_cast<std::size_t>(ib - ring.begin());
+            if ((i + 1) % n == j || (j + 1) % n == i) {
+                adjacent = true;
+                continue;
+            }
+            std::vector<uint32_t> first, second;
+            for (std::size_t m = i;; m = (m + 1) % n) {
+                first.push_back(ring[m]);
+                if (m == j)
+                    break;
+            }
+            for (std::size_t m = j;; m = (m + 1) % n) {
+                second.push_back(ring[m]);
+                if (m == i)
+                    break;
+            }
+            rings[f] = std::move(first);
+            rings.push_back(std::move(second));
+            split = true;
+        }
+        if (!split)
+            return adjacent ? "titik " + std::to_string(order[k] + 1) + " dan " + std::to_string(order[k + 1] + 1) +
+                                  " sudah terhubung oleh sisi"
+                            : "titik " + std::to_string(order[k] + 1) + " dan " + std::to_string(order[k + 1] + 1) +
+                                  " tidak berada di wajah yang sama";
+    }
+    fromRings(mesh, rings);
+    return {};
+}
+
 std::string mirrorCheck(const ParamView& v) {
     const double x = v.number("n.x"), y = v.number("n.y"), z = v.number("n.z");
     if (std::sqrt(x * x + y * y + z * z) < 1e-9)
@@ -189,6 +397,41 @@ std::vector<ModifierType> createModifiers() {
     extrude.applySelected = &extrudeApply;
     types.push_back(std::move(extrude));
 
+    ModifierType mergeVertices;
+    mergeVertices.id = "merge_vertices";
+    mergeVertices.label = "Gabung titik";
+    mergeVertices.selectionKinds = 1u << static_cast<unsigned>(SelectionKind::Vertex);
+    mergeVertices.usesSelection = true;
+    mergeVertices.defaultKind = SelectionKind::Vertex;
+    mergeVertices.defaultCount = 2;
+    mergeVertices.minSelection = 2;
+    mergeVertices.reindexes = true;
+    mergeVertices.params.push_back({"mode", "Posisi hasil", "Posisi hasil", "Gabung titik", ParamKind::Choice, 0, 0, 2,
+                                    {"Di tengah", "Di titik pertama", "Di titik terakhir"}});
+    mergeVertices.applySelected = &mergeVerticesApply;
+    types.push_back(std::move(mergeVertices));
+
+    ModifierType remove;
+    remove.id = "remove";
+    remove.label = "Hapus";
+    remove.selectionKinds = 7u;
+    remove.usesSelection = true;
+    remove.defaultKind = SelectionKind::Vertex;
+    remove.reindexes = true;
+    remove.applySelected = &removeApply;
+    types.push_back(std::move(remove));
+
+    ModifierType connect;
+    connect.id = "connect";
+    connect.label = "Hubungkan";
+    connect.selectionKinds = 1u << static_cast<unsigned>(SelectionKind::Vertex);
+    connect.usesSelection = true;
+    connect.defaultKind = SelectionKind::Vertex;
+    connect.defaultCount = 2;
+    connect.minSelection = 2;
+    connect.applySelected = &connectApply;
+    types.push_back(std::move(connect));
+
     return types;
 }
 
@@ -216,7 +459,8 @@ Modifier makeModifier(std::string_view typeId) {
         modifier.values.push_back(param.def);
     if (type->usesSelection) {
         modifier.selection.kind = type->defaultKind;
-        modifier.selection.indices = {0};
+        for (int i = 0; i < type->defaultCount; ++i)
+            modifier.selection.indices.push_back(i);
     }
     return modifier;
 }

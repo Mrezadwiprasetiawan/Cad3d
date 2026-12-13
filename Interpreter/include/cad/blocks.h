@@ -61,6 +61,9 @@ struct ModifierType {
     ApplySelected applySelected = nullptr;
     bool usesSelection = false;
     SelectionKind defaultKind = SelectionKind::Face;
+    int defaultCount = 1;
+    int minSelection = 0;
+    bool reindexes = false;
     unsigned selectionKinds = 7;
     Checker checker = nullptr;
 };

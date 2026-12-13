@@ -87,6 +87,19 @@ void captureScreens(ui::SessionHost& host, app::MainSession* session, const QStr
         session->geometryView()->setDocument(doc);
     });
     QTimer::singleShot(6100, &host, [save] { save(QStringLiteral("main-mirror.png")); });
+    QTimer::singleShot(6120, &host, [session] {
+        app::ViewportOptions options = session->viewport()->options();
+        options.vertices = true;
+        options.edges = true;
+        session->viewport()->setOptions(options);
+    });
+    QTimer::singleShot(6190, &host, [save] { save(QStringLiteral("main-edges.png")); });
+    QTimer::singleShot(6195, &host, [session] {
+        app::ViewportOptions options = session->viewport()->options();
+        options.vertices = false;
+        options.edges = false;
+        session->viewport()->setOptions(options);
+    });
     QTimer::singleShot(6200, &host, [session, dir] {
         QString error;
         const QString path = dir + QStringLiteral("/contoh.obj");

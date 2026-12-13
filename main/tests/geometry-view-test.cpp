@@ -263,6 +263,25 @@ void testChildren() {
     CHECK(view.findChildren<app::BlockCard*>().size() == 2);
 }
 
+void testParameterlessModifiers() {
+    app::GeometryView view;
+    view.resize(420, 700);
+    view.show();
+    view.addBlock(QStringLiteral("cube"));
+    flush();
+    auto* add = view.findChildren<app::BlockCard*>().first()->findChild<QToolButton*>(QStringLiteral("addModifier"));
+    for (const char* label : {"Hapus", "Hubungkan"})
+        for (QAction* action : add->menu()->actions())
+            if (action->text() == QString::fromUtf8(label))
+                action->trigger();
+    flush();
+    const auto& modifiers = view.document().blocks[0].modifiers;
+    CHECK(modifiers.size() == 2 && modifiers[0].type == "remove" && modifiers[1].type == "connect");
+    CHECK(modifiers[0].selection.kind == cad::SelectionKind::Vertex && modifiers[0].selection.indices.size() == 1);
+    CHECK(modifiers[1].selection.indices.size() == 2);
+    CHECK(view.findChildren<QToolButton*>(QStringLiteral("removeModifier")).size() == 2);
+}
+
 void testModifiers() {
     app::GeometryView view;
     view.resize(420, 700);
@@ -695,6 +714,7 @@ int main(int argc, char** argv) {
     testRemove();
     testChildren();
     testModifiers();
+    testParameterlessModifiers();
     testTwoModifiers();
     testMirrorWithSubdivision();
     testSelections();
