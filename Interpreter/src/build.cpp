@@ -14,6 +14,14 @@ namespace cad {
 
 namespace {
 
+MergeMode mergeModeOf(int value) {
+    return value == 1 ? MergeMode::Subtract : value == 2 ? MergeMode::SubtractReverse : MergeMode::Union;
+}
+
+}  // namespace
+
+namespace {
+
 using Mat4 = std::array<double, 16>;
 
 Mat4 identity() {
@@ -427,7 +435,8 @@ struct Builder {
             const Mat4 relative = multiply(inverseAffine(worldOfIndex[index]), worldOfIndex[target]);
             const Mesh other = transformMesh(result.scene.parts[targetPart->second].mesh, relative);
             MergeReport report;
-            const std::string problem = mergeMeshes(part.mesh, other, {ref.removeHidden}, &report);
+            const std::string problem = mergeMeshes(part.mesh, other,
+                                                    {ref.removeHidden, mergeModeOf(ref.mode)}, &report);
             if (!problem.empty()) {
                 fail(targetName + ": " + problem);
                 continue;

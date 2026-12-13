@@ -666,7 +666,7 @@ cad::EvalResult buildCube(std::vector<cad::Modifier> modifiers) {
 void testSelection() {
     using cad::SelectionKind;
     const cad::Modifier defaults = cad::makeModifier("move");
-    CHECK(defaults.selection.kind == SelectionKind::Vertex && defaults.selection.indices == std::vector<int>{0});
+    CHECK(defaults.selection.kind == SelectionKind::Vertex && defaults.selection.indices.empty());
     CHECK(cad::makeModifier("extrude").selection.kind == SelectionKind::Face);
     CHECK(cad::makeModifier("mirror").selection.indices.empty());
 

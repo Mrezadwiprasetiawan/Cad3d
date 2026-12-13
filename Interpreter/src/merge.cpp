@@ -803,7 +803,9 @@ std::string mergeMeshes(Mesh& target, const Mesh& other, const MergeOptions& opt
     if (a.tris.size() + b.tris.size() > kMaxTriangles)
         return "mesh terlalu besar untuk digabung";
 
-    if (!(a.closed && b.closed) && !options.removeHidden) {
+    const bool subtracting = options.mode != MergeMode::Union;
+    const bool solids = a.closed && b.closed;
+    if (!solids && !options.removeHidden && !subtracting) {
         if (report)
             report->concatenated = true;
         return concatenate(target, other);
@@ -887,9 +889,18 @@ std::string mergeMeshes(Mesh& target, const Mesh& other, const MergeOptions& opt
             continue;
         const Vec normal = areaVector(store, piece.ring);
         const Where where = classify(q, normal, piece.owner == 0 ? b : a, eps);
-        const bool keep = where == Where::Outside || (piece.owner == 0 && where == Where::Same);
-        if (keep)
-            kept.push_back(piece.ring);
+        if (!subtracting) {
+            if (where == Where::Outside || (piece.owner == 0 && where == Where::Same))
+                kept.push_back(piece.ring);
+            continue;
+        }
+        const int subject = options.mode == MergeMode::Subtract ? 0 : 1;
+        if (piece.owner == subject) {
+            if (solids ? (where == Where::Outside || where == Where::Opposite) : where == Where::Outside)
+                kept.push_back(piece.ring);
+        } else if (solids && where == Where::Inside) {
+            kept.emplace_back(piece.ring.rbegin(), piece.ring.rend());
+        }
     }
 
     repairJunctions(store, kept);

@@ -1,6 +1,7 @@
 #include <ui/ChoiceField.h>
 #include <ui/NumberField.h>
 #include <ui/TabMenuBar.h>
+#include <ui/Splitter.h>
 #include <ui/View.h>
 
 #include <QApplication>
@@ -12,6 +13,7 @@
 #include <QThread>
 #include <QToolButton>
 
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <vector>
@@ -343,6 +345,24 @@ void testTabMenuClampsToWindow() {
     bar->closeMenu();
 }
 
+void testSplitter() {
+    ui::Splitter split(Qt::Horizontal);
+    auto* left = new QLabel("kiri");
+    auto* right = new QLabel("kanan");
+    split.add(left, 1);
+    split.add(right, 2);
+    split.setRatio({1, 2});
+    split.resize(900, 200);
+    split.show();
+    QApplication::processEvents();
+    CHECK(split.count() == 2 && split.handle(1) != nullptr);
+    CHECK(std::abs(right->width() - 2 * left->width()) < 40);
+    split.setSizes({600, 291});
+    QApplication::processEvents();
+    CHECK(left->width() > right->width());
+    CHECK(!split.childrenCollapsible());
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -356,6 +376,7 @@ int main(int argc, char** argv) {
     testActionTab();
     testTabMenuClick();
     testTabMenuClampsToWindow();
+    testSplitter();
     if (failures == 0)
         std::puts("ui-widgets-test: ok");
     return failures == 0 ? 0 : 1;

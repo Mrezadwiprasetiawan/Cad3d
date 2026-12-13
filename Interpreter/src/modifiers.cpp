@@ -403,7 +403,6 @@ std::vector<ModifierType> createModifiers() {
     mergeVertices.selectionKinds = 1u << static_cast<unsigned>(SelectionKind::Vertex);
     mergeVertices.usesSelection = true;
     mergeVertices.defaultKind = SelectionKind::Vertex;
-    mergeVertices.defaultCount = 2;
     mergeVertices.minSelection = 2;
     mergeVertices.reindexes = true;
     mergeVertices.params.push_back({"mode", "Posisi hasil", "Posisi hasil", "Gabung titik", ParamKind::Choice, 0, 0, 2,
@@ -427,7 +426,6 @@ std::vector<ModifierType> createModifiers() {
     connect.selectionKinds = 1u << static_cast<unsigned>(SelectionKind::Vertex);
     connect.usesSelection = true;
     connect.defaultKind = SelectionKind::Vertex;
-    connect.defaultCount = 2;
     connect.minSelection = 2;
     connect.applySelected = &connectApply;
     types.push_back(std::move(connect));
@@ -459,8 +457,6 @@ Modifier makeModifier(std::string_view typeId) {
         modifier.values.push_back(param.def);
     if (type->usesSelection) {
         modifier.selection.kind = type->defaultKind;
-        for (int i = 0; i < type->defaultCount; ++i)
-            modifier.selection.indices.push_back(i);
     }
     return modifier;
 }

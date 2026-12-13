@@ -10,6 +10,7 @@ add_library(ui-framework STATIC
     include/ui/NumberField.h
     include/ui/ChoiceField.h
     include/ui/TabMenuBar.h
+    include/ui/Splitter.h
     include/ui/Session.h
     include/ui/SessionHost.h
     src/Theme.cpp
@@ -19,6 +20,7 @@ add_library(ui-framework STATIC
     src/NumberField.cpp
     src/ChoiceField.cpp
     src/TabMenuBar.cpp
+    src/Splitter.cpp
     src/Session.cpp
     src/SessionHost.cpp
 )

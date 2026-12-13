@@ -201,3 +201,7 @@ modifier.merge_vertices.option.mode.1 = Di titik pertama
 modifier.merge_vertices.option.mode.2 = Di titik terakhir
 modifier.remove = Hapus
 modifier.connect = Hubungkan
+card.merge.mode.union = Gabung
+card.merge.mode.subtract = Kurangi
+card.merge.mode.subtractReverse = Kurangi terbalik
+card.merge.mode.tooltip = Mode merge. Gabung: union. Kurangi: block ini dikurangi block tujuan (tujuan membuat lubang). Kurangi terbalik: block tujuan dikurangi block ini (block ini membuat lubang di tujuan). Pada mesh terbuka (bidang, lingkaran), bagian yang tertutup mesh lain dibuang walau tidak sebidang searah.

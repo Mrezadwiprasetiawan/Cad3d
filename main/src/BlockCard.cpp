@@ -451,6 +451,15 @@ void BlockCard::addMerges(ui::View* body, const cad::Block& block, const std::ve
                 emit mergeTargetChanged(index, ids[static_cast<std::size_t>(i)]);
         });
 
+        auto* mode = new ui::ChoiceField;
+        mode->setObjectName(QStringLiteral("mergeMode"));
+        mode->setToolTip(translate("card.merge.mode.tooltip"));
+        mode->setChoices({translate("card.merge.mode.union"), translate("card.merge.mode.subtract"),
+                          translate("card.merge.mode.subtractReverse")});
+        mode->setIndex(std::clamp(ref.mode, 0, 2));
+        row->add(mode);
+        connect(mode, &ui::ChoiceField::indexChanged, this, [this, index](int i) { emit mergeModeChanged(index, i); });
+
         auto* force = new QCheckBox(translate("card.merge.force"));
         force->setObjectName(QStringLiteral("mergeForce"));
         force->setToolTip(translate("card.merge.force.tooltip"));

@@ -200,3 +200,7 @@ modifier.merge_vertices.option.mode.1 = At first vertex
 modifier.merge_vertices.option.mode.2 = At last vertex
 modifier.remove = Remove
 modifier.connect = Connect
+card.merge.mode.union = Union
+card.merge.mode.subtract = Subtract
+card.merge.mode.subtractReverse = Reverse subtract
+card.merge.mode.tooltip = Merge mode. Union: combine. Subtract: this block minus the target (target makes a hole). Reverse subtract: target minus this block (this block makes a hole in the target). For open meshes (planes, circles), the parts covered by the other mesh are removed whatever their facing.

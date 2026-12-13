@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <app/ProjectFile.h>
 
 #include <cad/blocks.h>
@@ -82,6 +83,8 @@ QJsonObject blockToJson(const cad::Block& block) {
             m.insert(QStringLiteral("target"), ref.target);
             if (ref.removeHidden)
                 m.insert(QStringLiteral("removeHidden"), true);
+            if (ref.mode != 0)
+                m.insert(QStringLiteral("mode"), ref.mode);
             merges.append(m);
         }
         object.insert(QStringLiteral("merge"), merges);
@@ -226,7 +229,8 @@ bool blockFromJson(const QJsonValue& value, int depth, cad::Block& block, QStrin
                 return fail(QStringLiteral("entri merge tidak valid"));
             const QJsonObject m = item.toObject();
             block.merges.push_back({m.value(QStringLiteral("target")).toInt(0),
-                                    m.value(QStringLiteral("removeHidden")).toBool(false)});
+                                    m.value(QStringLiteral("removeHidden")).toBool(false),
+                                    std::clamp(m.value(QStringLiteral("mode")).toInt(0), 0, 2)});
         }
     }
 

@@ -7,6 +7,7 @@
 #include <app/ProjectController.h>
 #include <app/SettingsSession.h>
 #include <app/GeometryView.h>
+#include <ui/Splitter.h>
 #include <app/Viewport.h>
 
 #include <ui/TabMenuBar.h>
@@ -45,15 +46,19 @@ MainSession::MainSession(QObject* parent)
 
     auto* content = new ui::View(ui::View::Orientation::Horizontal);
     content->setPadding(8);
+    auto* split = new ui::Splitter(Qt::Horizontal);
+    split->setObjectName(QStringLiteral("panelSplitter"));
+    content->add(split, 1);
     geometry_ = new GeometryView;
     viewport_ = new Viewport;
-    content->add(geometry_, 1);
+    split->add(geometry_, 1);
     auto* right = new ui::View(ui::View::Orientation::Vertical);
     right->setPadding(0);
     debugBar_ = new DebugBar(viewport_->options());
     right->add(debugBar_);
     right->add(viewport_, 1);
-    content->add(right, 2);
+    split->add(right, 2);
+    split->setRatio({1, 2});
     view()->add(content, 1);
 
     cad::Document start;

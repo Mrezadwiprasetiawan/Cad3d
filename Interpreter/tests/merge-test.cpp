@@ -203,7 +203,64 @@ void testBuild() {
 
 }  // namespace
 
+Merged subtract(const cad::Block& a, const cad::Block& b, cad::MergeMode mode) {
+    Merged m;
+    m.mesh = worldMesh(a);
+    m.problem = cad::mergeMeshes(m.mesh, worldMesh(b), {false, mode}, &m.report);
+    return m;
+}
+
+double area(const cad::Mesh& m) {
+    double total = 0.0;
+    for (std::size_t t = 0; t + 2 < m.indices.size(); t += 3) {
+        const float* a = &m.positions[3 * m.indices[t]];
+        const float* b = &m.positions[3 * m.indices[t + 1]];
+        const float* c = &m.positions[3 * m.indices[t + 2]];
+        const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+        const double vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+        const double x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+        total += 0.5 * std::sqrt(x * x + y * y + z * z);
+    }
+    return total;
+}
+
+void testSubtract() {
+    using cad::MergeMode;
+    const cad::Block a = shape("cube", 0, 0, 0);
+    Merged m = subtract(a, shape("cube", 5, 0, 0), MergeMode::Subtract);
+    CHECK(m.problem.empty() && watertight(m.mesh) && near(signedVolume(m.mesh), 500.0));
+    m = subtract(a, shape("cube", 5, 0, 0), MergeMode::SubtractReverse);
+    CHECK(m.problem.empty() && watertight(m.mesh) && near(signedVolume(m.mesh), 500.0));
+    m = subtract(a, shape("cube", 30, 0, 0), MergeMode::Subtract);
+    CHECK(m.problem.empty() && near(signedVolume(m.mesh), 1000.0));
+    m = subtract(a, shape("cube", 0, 0, 0, 0, 0.5), MergeMode::Subtract);
+    CHECK(m.problem.empty() && watertight(m.mesh) && near(signedVolume(m.mesh), 1000.0 - 125.0));
+
+    const cad::Block plane = shape("rectangle", 0, 0, 0);
+    cad::Block disc = shape("circle", 0, 0, 0, 0, 0.5);
+    const double planeArea = area(worldMesh(plane));
+    const double discArea = area(worldMesh(disc));
+    m = subtract(plane, disc, MergeMode::Subtract);
+    CHECK(m.problem.empty() && near(area(m.mesh), planeArea - discArea, 1e-3));
+    cad::setParam(disc, "rot.x", 180.0);
+    m = subtract(plane, disc, MergeMode::Subtract);
+    CHECK(m.problem.empty() && near(area(m.mesh), planeArea - discArea, 1e-3));
+    m = subtract(plane, disc, MergeMode::SubtractReverse);
+    CHECK(m.problem.empty() && m.mesh.positions.empty());
+    for (const double turn : {0.0, 45.0}) {
+        m = subtract(plane, shape("cube", 0, 0, 0, turn, 0.3), MergeMode::Subtract);
+        CHECK(m.problem.empty() && near(area(m.mesh), planeArea - 9.0, 1e-3));
+    }
+    cad::Block tilted = shape("cube", 0, 0, 0, 0, 0.3);
+    cad::setParam(tilted, "rot.x", 30.0);
+    m = subtract(plane, tilted, MergeMode::Subtract);
+    CHECK(m.problem.empty() && area(m.mesh) < planeArea - 1.0 && area(m.mesh) > planeArea - 30.0);
+    m = subtract(plane, shape("circle", 100, 0, 0, 0, 0.5), MergeMode::Subtract);
+    CHECK(m.problem.empty() && near(area(m.mesh), planeArea, 1e-3));
+}
+
 int main() {
+    testSubtract();
     testClosed();
     testCubes();
     testRotated();

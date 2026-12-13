@@ -117,6 +117,7 @@ struct EvalResult {
 struct MergeRef {
     int target = 0;
     bool removeHidden = false;
+    int mode = 0;
 };
 
 struct Block {

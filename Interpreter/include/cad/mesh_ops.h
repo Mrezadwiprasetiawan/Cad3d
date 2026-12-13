@@ -23,8 +23,11 @@ struct SubdivisionOptions {
 
 Mesh bakeTransform(const Mesh& mesh, const float transform[16]);
 
+enum class MergeMode { Union = 0, Subtract = 1, SubtractReverse = 2 };
+
 struct MergeOptions {
     bool removeHidden = false;
+    MergeMode mode = MergeMode::Union;
 };
 
 struct MergeReport {

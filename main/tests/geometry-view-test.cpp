@@ -12,6 +12,8 @@
 #include <QCheckBox>
 #include <QLabel>
 #include <QMenu>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QToolButton>
 
 #include <cstdio>
@@ -155,6 +157,7 @@ void testFocusAndPick() {
     CHECK(pickMode && pickEvents == 1);
     CHECK(view.pickTarget(block, modifier, kind) && block == 0 && modifier == 0 && kind == cad::SelectionKind::Vertex);
 
+    CHECK(view.togglePickedElement(0));
     CHECK(view.togglePickedElement(3));
     flush();
     CHECK(view.document().blocks[0].modifiers[0].selection.indices == (std::vector<int>{0, 3}));
@@ -277,8 +280,8 @@ void testParameterlessModifiers() {
     flush();
     const auto& modifiers = view.document().blocks[0].modifiers;
     CHECK(modifiers.size() == 2 && modifiers[0].type == "remove" && modifiers[1].type == "connect");
-    CHECK(modifiers[0].selection.kind == cad::SelectionKind::Vertex && modifiers[0].selection.indices.size() == 1);
-    CHECK(modifiers[1].selection.indices.size() == 2);
+    CHECK(modifiers[0].selection.kind == cad::SelectionKind::Vertex && modifiers[0].selection.indices.empty());
+    CHECK(modifiers[1].selection.indices.empty());
     CHECK(view.findChildren<QToolButton*>(QStringLiteral("removeModifier")).size() == 2);
 }
 
@@ -421,8 +424,12 @@ void testSelections() {
     flush();
     CHECK(view.document().blocks[0].modifiers.size() == 1);
     const cad::Selection& selection = view.document().blocks[0].modifiers[0].selection;
-    CHECK(selection.kind == cad::SelectionKind::Vertex && selection.indices == std::vector<int>{0});
+    CHECK(selection.kind == cad::SelectionKind::Vertex && selection.indices.empty());
 
+    view.setSelectionInfos({{0, 0, 8, {}, {}}});
+    view.findChild<QToolButton*>(QStringLiteral("addElement"))->click();
+    flush();
+    CHECK(view.document().blocks[0].modifiers[0].selection.indices == std::vector<int>{0});
     view.setSelectionInfos({{0, 0, 8, {"Titik 1 / 8 contoh"}, {}}});
     auto* info = view.findChild<QLabel*>(QStringLiteral("selectionInfo"));
     CHECK(info && info->text() == QStringLiteral("Titik 1 / 8 contoh"));
@@ -469,7 +476,7 @@ void testSelections() {
     Q_EMIT kind->activated(2);
     flush();
     CHECK(view.document().blocks[0].modifiers[0].selection.kind == cad::SelectionKind::Face);
-    CHECK(view.document().blocks[0].modifiers[0].selection.indices == std::vector<int>{0});
+    CHECK(view.document().blocks[0].modifiers[0].selection.indices.empty());
 
     for (QAction* action : view.findChildren<app::BlockCard*>().first()
                                ->findChild<QToolButton*>(QStringLiteral("addModifier"))->menu()->actions())
@@ -569,6 +576,20 @@ void testDuplicateAndMerge() {
     CHECK(force.size() == 1);
     force[0]->setChecked(true);
     CHECK(view.document().blocks[0].merges[0].removeHidden);
+    view.resize(260, 700);
+    flush();
+    {
+        auto* area = view.findChild<QScrollArea*>();
+        CHECK(area && area->horizontalScrollBar()->maximum() > 0);
+        view.resize(900, 700);
+        flush();
+        CHECK(area->horizontalScrollBar()->maximum() == 0);
+    }
+    auto modes = view.findChildren<ui::ChoiceField*>(QStringLiteral("mergeMode"));
+    CHECK(modes.size() == 1 && modes[0]->count() == 3 && modes[0]->index() == 0);
+    emit modes[0]->indexChanged(1);
+    CHECK(view.document().blocks[0].merges[0].mode == 1);
+    flush();
 
     view.addBlock(QStringLiteral("cube"));
     flush();

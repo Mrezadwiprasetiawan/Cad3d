@@ -52,6 +52,7 @@ signals:
     void mergeApplyRequested(int index);
     void mergeTargetChanged(int index, int targetId);
     void mergeForceChanged(int index, bool force);
+    void mergeModeChanged(int index, int mode);
     void modifierAddRequested(const QString& typeId);
     void modifierRemoveRequested(int index);
     void modifierApplyRequested(int index);

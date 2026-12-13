@@ -70,7 +70,7 @@ GeometryView::GeometryView(QWidget* parent) : ui::View(Orientation::Vertical, pa
     scroll_ = new QScrollArea;
     scroll_->setWidgetResizable(true);
     scroll_->setFrameShape(QFrame::NoFrame);
-    scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     add(scroll_, 1);
 
     status_ = emplace<QLabel>();
@@ -102,7 +102,7 @@ GeometryView::GeometryView(QWidget* parent) : ui::View(Orientation::Vertical, pa
 }
 
 void GeometryView::updateMinimumWidth() {
-    constexpr int kColumns = 40;
+    constexpr int kColumns = 14;
     setMinimumWidth(fontMetrics().horizontalAdvance(QLatin1Char('M')) * kColumns);
 }
 
@@ -576,6 +576,13 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
             b->merges[static_cast<std::size_t>(index)].target = targetId;
             commit();
         });
+        connect(card, &BlockCard::mergeModeChanged, this, [this, here](int index, int mode) {
+            cad::Block* b = blockAt(here);
+            if (!b || index < 0 || index >= static_cast<int>(b->merges.size()) || mode < 0 || mode > 2)
+                return;
+            b->merges[static_cast<std::size_t>(index)].mode = mode;
+            commit();
+        });
         connect(card, &BlockCard::mergeForceChanged, this, [this, here](int index, bool force) {
             cad::Block* b = blockAt(here);
             if (!b || index < 0 || index >= static_cast<int>(b->merges.size()))
@@ -652,7 +659,7 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
                 if (static_cast<int>(s.kind) == kind)
                     return;
                 s.kind = static_cast<cad::SelectionKind>(kind);
-                s.indices = {0};
+                s.indices.clear();
                 selectionInfos_.clear();
                 rebuildCards();
                 commit();
