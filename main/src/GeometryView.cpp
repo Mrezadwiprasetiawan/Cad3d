@@ -1,3 +1,4 @@
+#include <array>
 #include <app/GeometryView.h>
 #include <app/FontSettings.h>
 #include <app/HistorySettings.h>
@@ -107,7 +108,11 @@ void GeometryView::updateMinimumWidth() {
 }
 
 void GeometryView::setDocument(cad::Document document) {
+    std::vector<cad::LibraryMesh> library = std::move(document_.library);
+    std::vector<cad::LibraryMesh> legacy = std::move(document.library);
     document_ = std::move(document);
+    document_.library = std::move(library);
+    const bool merged = mergeLibrary(legacy);
     cad::ensureBlockIds(document_);
     undo_.clear();
     redo_.clear();
@@ -117,6 +122,9 @@ void GeometryView::setDocument(cad::Document document) {
     setFocusTarget(-1, -1);
     rebuildCards();
     emit libraryChanged();
+    if (merged)
+        emit libraryModified();
+    emit animationChanged();
     emit changed();
 }
 
@@ -138,7 +146,7 @@ void GeometryView::trimHistory() {
         redo_.pop_front();
 }
 
-void GeometryView::commit(const QString& coalesceKey) {
+void GeometryView::commit(const QString& coalesceKey, bool geometry) {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const bool merge = !coalesceKey.isEmpty() && coalesceKey == lastKey_ && now - lastCommitMs_ < 1000 && !undo_.empty();
     if (!merge && HistorySettings::instance().length() > 0) {
@@ -149,11 +157,36 @@ void GeometryView::commit(const QString& coalesceKey) {
     trimHistory();
     lastKey_ = coalesceKey;
     lastCommitMs_ = now;
-    emit changed();
+    if (geometry)
+        emit changed();
+    else
+        emit animationChanged();
+}
+
+QString GeometryView::boneSignature() const {
+    QString signature;
+    for (const cad::Bone& bone : document_.animation.bones)
+        signature += QStringLiteral("%1:%2;").arg(bone.id).arg(QString::fromStdString(bone.name));
+    return signature;
+}
+
+void GeometryView::setAnimation(cad::Animation animation, const QString& coalesceKey) {
+    document_.animation = std::move(animation);
+    const bool blocksChanged = cad::dropMissingBones(document_);
+    const QString signature = boneSignature();
+    const bool listChanged = signature != boneSignature_;
+    boneSignature_ = signature;
+    commit(coalesceKey, blocksChanged);
+    if (blocksChanged)
+        emit animationChanged();
+    if (listChanged)
+        QTimer::singleShot(0, this, [this] { rebuildCards(); });
 }
 
 void GeometryView::restore(cad::Document document) {
+    std::vector<cad::LibraryMesh> library = std::move(document_.library);
     document_ = std::move(document);
+    document_.library = std::move(library);
     committed_ = document_;
     lastKey_.clear();
     setPickTarget(-1, -1);
@@ -161,6 +194,7 @@ void GeometryView::restore(cad::Document document) {
     selectionInfos_.clear();
     rebuildCards();
     emit libraryChanged();
+    emit animationChanged();
     emit changed();
 }
 
@@ -215,11 +249,38 @@ QString GeometryView::uniqueLibraryName(const QString& wanted, int ignore) const
     return unique;
 }
 
+void GeometryView::setLibrary(std::vector<cad::LibraryMesh> library) {
+    document_.library = std::move(library);
+    committed_.library = document_.library;
+    rebuildCards();
+    emit libraryChanged();
+}
+
+bool GeometryView::mergeLibrary(const std::vector<cad::LibraryMesh>& entries) {
+    bool added = false;
+    for (const cad::LibraryMesh& entry : entries) {
+        if (!entry.mesh)
+            continue;
+        bool known = false;
+        for (const cad::LibraryMesh& have : document_.library)
+            if (have.mesh == entry.mesh ||
+                (have.name == entry.name && have.mesh && have.mesh->positions == entry.mesh->positions &&
+                 have.mesh->indices == entry.mesh->indices && have.mesh->faceSizes == entry.mesh->faceSizes &&
+                 have.mesh->faceIndices == entry.mesh->faceIndices))
+                known = true;
+        if (known)
+            continue;
+        document_.library.push_back({uniqueLibraryName(QString::fromStdString(entry.name), -1).toStdString(), entry.mesh});
+        added = true;
+    }
+    return added;
+}
+
 void GeometryView::addToLibrary(const QString& name, std::shared_ptr<const cad::Mesh> mesh) {
     document_.library.push_back({uniqueLibraryName(name, -1).toStdString(), std::move(mesh)});
     rebuildCards();
     emit libraryChanged();
-    commit();
+    emit libraryModified();
 }
 
 bool GeometryView::renameLibrary(int index, const QString& name) {
@@ -228,7 +289,7 @@ bool GeometryView::renameLibrary(int index, const QString& name) {
     document_.library[static_cast<std::size_t>(index)].name = uniqueLibraryName(name, index).toStdString();
     rebuildCards();
     emit libraryChanged();
-    commit();
+    emit libraryModified();
     return true;
 }
 
@@ -238,7 +299,7 @@ bool GeometryView::removeFromLibrary(int index) {
     document_.library.erase(document_.library.begin() + index);
     rebuildCards();
     emit libraryChanged();
-    commit();
+    emit libraryModified();
     return true;
 }
 
@@ -383,8 +444,10 @@ bool GeometryView::applyMerge(const std::vector<int>& path, int merge) {
     }
 
     cad::Block applied = *block;
+    const std::array<double, 3> keptPivot{part->pivot[0], part->pivot[1], part->pivot[2]};
     if (!cad::replaceBlockMesh(applied, part->mesh))
         return false;
+    cad::freezePivot(applied, keptPivot);
     applied.modifiers.clear();
     applied.merges.erase(applied.merges.begin(), applied.merges.begin() + merge + 1);
     *block = std::move(applied);
@@ -500,7 +563,10 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
         std::vector<BlockCard::MergeTarget> targets;
         for (const auto& [id, label] : mergeTargets(block.id))
             targets.push_back({id, label});
-        auto* card = new BlockCard(*type, block, ++number, document_.library, targets);
+        std::vector<BlockCard::MergeTarget> bones;
+        for (const cad::Bone& bone : document_.animation.bones)
+            bones.push_back({bone.id, QString::fromStdString(bone.name)});
+        auto* card = new BlockCard(*type, block, ++number, document_.library, targets, bones);
         node->add(card);
         cardOrder_.push_back(card);
 
@@ -524,8 +590,17 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
             cad::Block* b = blockAt(here);
             if (!b || param < 0 || param >= static_cast<int>(b->values.size()))
                 return;
-            b->values[static_cast<std::size_t>(param)] = value;
+            const bool moved = cad::setValueKeepingMesh(*b, param, value);
             commit(QStringLiteral("v:%1:%2").arg(b->id).arg(param));
+            if (moved)
+                QTimer::singleShot(0, this, [this] { rebuildCards(); });
+        });
+        connect(card, &BlockCard::boneChanged, this, [this, here](int boneId) {
+            cad::Block* b = blockAt(here);
+            if (!b || b->bone == boneId)
+                return;
+            b->bone = boneId;
+            commit();
         });
         connect(card, &BlockCard::nameEdited, this, [this, here](const QString& name) {
             if (cad::Block* b = blockAt(here)) {
@@ -701,6 +776,7 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
 }
 
 void GeometryView::rebuildCards() {
+    boneSignature_ = boneSignature();
     rebuilding_ = true;
     QTimer::singleShot(0, this, [this] { rebuilding_ = false; });
     cardOrder_.clear();
@@ -870,7 +946,8 @@ void GeometryView::applySelectionInfos() {
             else
                 for (const cad::ElementInfo& element : it->second.elements)
                     texts << describeElement(element);
-            cardOrder_[c]->setSelectionInfo(it->second.modifier, texts);
+            cardOrder_[c]->setSelectionInfo(it->second.modifier, texts, QString::fromStdString(it->second.message),
+                                            it->second.error);
         }
     }
 }

@@ -3,6 +3,8 @@ find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets OpenGL OpenGLWidgets)
 set(CMAKE_AUTOMOC ON)
 
 add_library(cad-app STATIC
+    include/app/AnimationView.h
+    include/app/TimelineBar.h
     include/app/Camera.h
     include/app/DebugBar.h
     include/app/ProjectController.h
@@ -13,11 +15,14 @@ add_library(cad-app STATIC
     include/app/GeometryView.h
     include/app/HistorySettings.h
     include/app/Language.h
+    include/app/LibraryStore.h
     include/app/LoadingSession.h
     include/app/MainSession.h
     include/app/SettingsSession.h
     include/app/Viewport.h
     include/app/Picking.h
+    src/AnimationView.cpp
+    src/TimelineBar.cpp
     src/Camera.cpp
     src/DebugBar.cpp
     src/ProjectController.cpp
@@ -28,6 +33,7 @@ add_library(cad-app STATIC
     src/GeometryView.cpp
     src/HistorySettings.cpp
     src/Language.cpp
+    src/LibraryStore.cpp
     src/LoadingSession.cpp
     src/MainSession.cpp
     src/SettingsSession.cpp
@@ -74,6 +80,9 @@ target_link_libraries(font-settings-test PRIVATE cad-app cad-warnings)
 add_executable(picking-test tests/picking-test.cpp)
 target_link_libraries(picking-test PRIVATE cad-app cad-warnings)
 
+add_executable(animation-view-test tests/animation-view-test.cpp)
+target_link_libraries(animation-view-test PRIVATE cad-app cad-warnings)
+
 add_executable(language-app-test tests/language-app-test.cpp)
 target_link_libraries(language-app-test PRIVATE cad-app cad-warnings)
 
@@ -89,5 +98,6 @@ add_test(NAME main-session-test COMMAND main-session-test)
 add_test(NAME language-app-test COMMAND language-app-test)
 add_test(NAME font-settings-test COMMAND font-settings-test)
 add_test(NAME picking-test COMMAND picking-test)
-set_tests_properties(test-ui-grab camera-test session-test evaluator-test geometry-view-test debug-bar-test project-test main-session-test language-app-test font-settings-test picking-test PROPERTIES
+add_test(NAME animation-view-test COMMAND animation-view-test)
+set_tests_properties(test-ui-grab camera-test session-test evaluator-test geometry-view-test debug-bar-test project-test main-session-test language-app-test font-settings-test picking-test animation-view-test PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;CAD3D_LANG_DIR=${LANGUAGE_DATA_DIR};XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/testconfig")

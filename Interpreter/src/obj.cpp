@@ -49,6 +49,7 @@ struct Pending {
     std::string name;
     std::vector<uint32_t> sizes;
     std::vector<uint32_t> corners;
+    std::vector<uint32_t> lines;
 };
 
 void appendNumber(std::string& out, double value, int precision = 9) {
@@ -116,6 +117,25 @@ bool parseObj(std::string_view text, ObjImport& out, std::string& error) {
                 pending.back().sizes.push_back(static_cast<uint32_t>(face.size()));
                 pending.back().corners.insert(pending.back().corners.end(), face.begin(), face.end());
             }
+        } else if (key == "l") {
+            if (tokens.size() < 3) {
+                error = "baris " + std::to_string(lineNumber) + ": garis (l) butuh minimal 2 titik";
+                return false;
+            }
+            const auto vertexCount = static_cast<long long>(positions.size() / 3);
+            std::vector<uint32_t> line;
+            for (std::size_t k = 1; k < tokens.size(); ++k) {
+                long long index = 0;
+                if (!parseIndex(tokens[k], vertexCount, index)) {
+                    error = "baris " + std::to_string(lineNumber) + ": indeks titik di luar jangkauan";
+                    return false;
+                }
+                line.push_back(static_cast<uint32_t>(index));
+            }
+            for (std::size_t k = 0; k + 1 < line.size(); ++k) {
+                pending.back().lines.push_back(line[k]);
+                pending.back().lines.push_back(line[k + 1]);
+            }
         } else if (key == "o" || key == "g") {
             std::string name;
             for (std::size_t k = 1; k < tokens.size(); ++k) {
@@ -126,7 +146,7 @@ bool parseObj(std::string_view text, ObjImport& out, std::string& error) {
             if (pending.back().sizes.empty())
                 pending.back().name = name;
             else
-                pending.push_back({name, {}, {}});
+                pending.push_back({name, {}, {}, {}});
         }
     }
 
@@ -146,6 +166,15 @@ bool parseObj(std::string_view text, ObjImport& out, std::string& error) {
             object.mesh.faceIndices.push_back(it->second);
         }
         object.mesh.faceSizes = item.sizes;
+        for (const uint32_t source : item.lines) {
+            auto it = remap.find(source);
+            if (it == remap.end()) {
+                it = remap.emplace(source, static_cast<uint32_t>(object.mesh.positions.size() / 3)).first;
+                for (int k = 0; k < 3; ++k)
+                    object.mesh.positions.push_back(positions[static_cast<std::size_t>(source) * 3 + k]);
+            }
+            object.mesh.looseEdges.push_back(it->second);
+        }
         triangulate(object.mesh);
         out.objects.push_back(std::move(object));
     }
@@ -205,6 +234,9 @@ void writeObj(const Scene& scene, std::string& obj, std::string& mtl, const std:
                        std::to_string(base + part.mesh.indices[t + 2]) + "\n";
             }
         }
+        for (std::size_t e = 0; e + 1 < part.mesh.looseEdges.size(); e += 2)
+            obj += "l " + std::to_string(base + part.mesh.looseEdges[e]) + " " +
+                   std::to_string(base + part.mesh.looseEdges[e + 1]) + "\n";
         base += vertexCount;
 
         mtl += "newmtl " + material + "\nKd ";

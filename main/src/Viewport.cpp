@@ -286,7 +286,10 @@ struct Viewport::GpuPart {
     std::unique_ptr<QOpenGLVertexArrayObject> edgeVao;
     QOpenGLBuffer edgeBuffer{QOpenGLBuffer::VertexBuffer};
     GLsizei edgeCount = 0;
+    std::unique_ptr<QOpenGLVertexArrayObject> looseVao;
+    GLsizei looseCount = 0;
     QMatrix4x4 model;
+    std::size_t sceneIndex = 0;
     QVector4D color;
 
     void destroy() {
@@ -298,6 +301,8 @@ struct Viewport::GpuPart {
             indices.destroy();
         if (edgeVao)
             edgeVao->destroy();
+        if (looseVao)
+            looseVao->destroy();
         if (edgeBuffer.isCreated())
             edgeBuffer.destroy();
     }
@@ -351,6 +356,12 @@ Viewport::~Viewport() {
 void Viewport::setScene(const cad::Scene& scene) {
     scene_ = scene;
     sceneDirty_ = true;
+    restTransforms_.clear();
+    for (const cad::Part& part : scene_.parts) {
+        std::array<float, 16> rest;
+        std::copy(std::begin(part.transform), std::end(part.transform), rest.begin());
+        restTransforms_.push_back(rest);
+    }
 
     const float inf = std::numeric_limits<float>::infinity();
     QVector3D lo(inf, inf, inf);
@@ -377,6 +388,7 @@ void Viewport::setScene(const cad::Scene& scene) {
         }
     }
     update();
+    applyBoneTransforms();
 }
 
 void Viewport::frameScene() {
@@ -485,28 +497,48 @@ void Viewport::uploadScene() {
         gpu->indices.release();
 
         gpu->vertexCount = static_cast<GLsizei>(vertexCount);
-        const std::vector<float> segments = edgeSegments(mesh);
+        std::vector<float> segments = edgeSegments(mesh);
         gpu->edgeCount = static_cast<GLsizei>(segments.size() / 6);
-        if (gpu->edgeCount > 0) {
-            gpu->edgeVao = std::make_unique<QOpenGLVertexArrayObject>();
-            gpu->edgeVao->create();
-            gpu->edgeVao->bind();
+        for (std::size_t i = 0; i + 1 < mesh.looseEdges.size(); i += 2) {
+            const uint32_t a = mesh.looseEdges[i], b = mesh.looseEdges[i + 1];
+            if (a == b || a >= vertexCount || b >= vertexCount)
+                continue;
+            for (const uint32_t v : {a, b})
+                for (std::size_t k = 0; k < 3; ++k)
+                    segments.push_back(mesh.positions[v * 3 + k]);
+            ++gpu->looseCount;
+        }
+        if (!segments.empty()) {
             gpu->edgeBuffer.create();
             gpu->edgeBuffer.bind();
-            gpu->edgeBuffer.allocate(segments.data(),
-                                     static_cast<int>(segments.size() * sizeof(float)));
-            for (GLuint slot = 0; slot < 2; ++slot) {
-                gl_.glEnableVertexAttribArray(slot);
-                gl_.glVertexAttribPointer(slot, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float),
-                                          reinterpret_cast<const void*>(slot * 3 * sizeof(float)));
-                gl_.glVertexAttribDivisor(slot, 1);
+            gpu->edgeBuffer.allocate(segments.data(), static_cast<int>(segments.size() * sizeof(float)));
+            const auto attach = [&](QOpenGLVertexArrayObject& vao, std::size_t firstInstance) {
+                vao.create();
+                vao.bind();
+                gpu->edgeBuffer.bind();
+                for (GLuint slot = 0; slot < 2; ++slot) {
+                    gl_.glEnableVertexAttribArray(slot);
+                    gl_.glVertexAttribPointer(
+                        slot, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float),
+                        reinterpret_cast<const void*>((firstInstance * 6 + slot * 3) * sizeof(float)));
+                    gl_.glVertexAttribDivisor(slot, 1);
+                }
+                vao.release();
+            };
+            if (gpu->edgeCount > 0) {
+                gpu->edgeVao = std::make_unique<QOpenGLVertexArrayObject>();
+                attach(*gpu->edgeVao, 0);
             }
-            gpu->edgeVao->release();
+            if (gpu->looseCount > 0) {
+                gpu->looseVao = std::make_unique<QOpenGLVertexArrayObject>();
+                attach(*gpu->looseVao, static_cast<std::size_t>(gpu->edgeCount));
+            }
             gpu->edgeBuffer.release();
         }
 
         gpu->indexCount = static_cast<GLsizei>(mesh.indices.size());
         gpu->model = columnMajor(part.transform);
+        gpu->sceneIndex = static_cast<std::size_t>(&part - scene_.parts.data());
         gpu->color = QVector4D(part.color.r, part.color.g, part.color.b, part.color.a);
         parts_.push_back(std::move(gpu));
     }
@@ -621,7 +653,10 @@ void Viewport::paintGL() {
         lineProgram_.release();
     }
 
-    if (options_.edges || options_.vertices) {
+    bool anyLoose = false;
+    for (const auto& part : parts_)
+        anyLoose = anyLoose || part->looseVao;
+    if (options_.edges || options_.vertices || anyLoose) {
         const float dpr = static_cast<float>(devicePixelRatioF());
         const QVector2D pixels(width() * dpr, height() * dpr);
         const QVector4D black(0.0f, 0.0f, 0.0f, 1.0f);
@@ -629,19 +664,24 @@ void Viewport::paintGL() {
             gl_.glDisable(GL_DEPTH_TEST);
         gl_.glEnable(GL_BLEND);
         gl_.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        if (options_.edges) {
+        if (options_.edges || anyLoose) {
             edgeProgram_.bind();
             edgeProgram_.setUniformValue("viewport", pixels);
             edgeProgram_.setUniformValue("width", 2.5f * dpr);
             edgeProgram_.setUniformValue("bias", 0.0003f);
             edgeProgram_.setUniformValue("color", black);
             for (const auto& part : parts_) {
-                if (!part->edgeVao)
-                    continue;
                 edgeProgram_.setUniformValue("mvp", projection * view * part->model);
-                part->edgeVao->bind();
-                gl_.glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, part->edgeCount);
-                part->edgeVao->release();
+                if (options_.edges && part->edgeVao) {
+                    part->edgeVao->bind();
+                    gl_.glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, part->edgeCount);
+                    part->edgeVao->release();
+                }
+                if (part->looseVao) {
+                    part->looseVao->bind();
+                    gl_.glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, part->looseCount);
+                    part->looseVao->release();
+                }
             }
             edgeProgram_.release();
         }
@@ -720,8 +760,130 @@ void Viewport::drawSelections(QPainter& painter) {
     }
 }
 
+void Viewport::drawOrigins(QPainter& painter) {
+    const ui::Theme& theme = ui::Theme::current();
+    const QColor colors[3] = {theme.axisX, theme.axisY, theme.axisZ};
+    constexpr double kLength = 34.0;
+
+    auto project = [this](const QVector3D& world, QPointF& out) {
+        const QVector4D clip = viewProjection_ * QVector4D(world, 1.0f);
+        if (clip.w() <= 1e-6f)
+            return false;
+        out = QPointF((clip.x() / clip.w() * 0.5 + 0.5) * width(), (1.0 - (clip.y() / clip.w() * 0.5 + 0.5)) * height());
+        return true;
+    };
+
+    for (const cad::Part& part : scene_.parts) {
+        const QMatrix4x4 model = columnMajor(part.transform);
+        const QVector3D origin = (model * QVector4D(part.pivot[0], part.pivot[1], part.pivot[2], 1.0f)).toVector3D();
+        QPointF center;
+        if (!project(origin, center))
+            continue;
+        const bool focused = part.block == focusBlock_;
+        const double scale = focused ? 1.0 : 0.65;
+        for (int axis = 0; axis < 3; ++axis) {
+            QVector3D direction = model.column(axis).toVector3D();
+            if (direction.lengthSquared() < 1e-12f)
+                continue;
+            direction.normalize();
+            QPointF tip;
+            // Panjang tetap di layar: arah diambil dari titik sedikit di sepanjang sumbu.
+            if (!project(origin + direction * 0.01f, tip))
+                continue;
+            QPointF delta = tip - center;
+            const double length = std::hypot(delta.x(), delta.y());
+            if (length < 1e-9)
+                continue;
+            delta *= kLength * scale / length;
+            painter.setPen(QPen(colors[axis], focused ? 2.5 : 2.0, Qt::SolidLine, Qt::RoundCap));
+            painter.drawLine(center, center + delta);
+        }
+        painter.setPen(QPen(Qt::black, 1.5));
+        painter.setBrush(Qt::white);
+        painter.drawEllipse(center, 4.0, 4.0);
+    }
+}
+
+void Viewport::setBoneTransforms(std::map<int, std::array<double, 16>> transforms) {
+    boneDeltas_.clear();
+    for (const auto& [id, values] : transforms) {
+        std::array<float, 16> f;
+        for (std::size_t k = 0; k < 16; ++k)
+            f[k] = static_cast<float>(values[k]);
+        boneDeltas_[id] = columnMajor(f.data());
+    }
+    applyBoneTransforms();
+}
+
+void Viewport::applyBoneTransforms() {
+    for (std::size_t i = 0; i < scene_.parts.size() && i < restTransforms_.size(); ++i) {
+        cad::Part& part = scene_.parts[i];
+        QMatrix4x4 model = columnMajor(restTransforms_[i].data());
+        if (part.bone != 0) {
+            const auto it = boneDeltas_.find(part.bone);
+            if (it != boneDeltas_.end())
+                model = it->second * model;
+        }
+        std::copy(model.constData(), model.constData() + 16, std::begin(part.transform));
+    }
+    for (auto& gpu : parts_)
+        if (gpu->sceneIndex < scene_.parts.size())
+            gpu->model = columnMajor(scene_.parts[gpu->sceneIndex].transform);
+    update();
+}
+
+void Viewport::setPose(std::vector<cad::PoseBone> bones, int selected) {
+    bones_ = std::move(bones);
+    selectedBone_ = selected;
+    update();
+}
+
+void Viewport::drawBones(QPainter& painter) {
+    if (bones_.empty())
+        return;
+    const ui::Theme& theme = ui::Theme::current();
+    const auto project = [this](const std::array<double, 3>& p, QPointF& out) {
+        const QVector4D clip = viewProjection_ * QVector4D(static_cast<float>(p[0]), static_cast<float>(p[1]),
+                                                           static_cast<float>(p[2]), 1.0f);
+        if (clip.w() <= 1e-6f)
+            return false;
+        out = QPointF((clip.x() / clip.w() * 0.5 + 0.5) * width(),
+                      (1.0 - (clip.y() / clip.w() * 0.5 + 0.5)) * height());
+        return true;
+    };
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    for (int pass = 0; pass < 2; ++pass) {
+        for (std::size_t i = 0; i < bones_.size(); ++i) {
+            const bool selected = static_cast<int>(i) == selectedBone_;
+            if (selected != (pass == 1))
+                continue;
+            QPointF head, tail;
+            if (!project(bones_[i].head, head) || !project(bones_[i].tail, tail))
+                continue;
+            const QPointF delta = tail - head;
+            const double length = std::hypot(delta.x(), delta.y());
+            QColor fill = selected ? theme.selection : theme.accent;
+            fill.setAlpha(selected ? 170 : 120);
+            painter.setPen(QPen(selected ? theme.selection : theme.accent.lighter(130), selected ? 2.0 : 1.2));
+            painter.setBrush(fill);
+            if (length > 1.0) {
+                const QPointF normal(-delta.y() / length, delta.x() / length);
+                const double width = std::clamp(length * 0.12, 3.0, 12.0);
+                const QPointF waist = head + delta * 0.15;
+                const QPolygonF shape{head, waist + normal * width, tail, waist - normal * width};
+                painter.drawPolygon(shape);
+            }
+            painter.setBrush(selected ? Qt::white : theme.surface);
+            painter.drawEllipse(head, selected ? 4.5 : 3.5, selected ? 4.5 : 3.5);
+        }
+    }
+}
+
 void Viewport::paintOverlay(QPainter& painter) {
     drawSelections(painter);
+    drawBones(painter);
+    if (options_.origin)
+        drawOrigins(painter);
     if (options_.axisIndicator)
         drawAxisIndicator(painter);
     if (options_.cameraScale)

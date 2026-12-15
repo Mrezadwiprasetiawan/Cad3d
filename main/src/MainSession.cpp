@@ -1,8 +1,10 @@
 #include <app/MainSession.h>
 #include <app/Picking.h>
 
+#include <app/AnimationView.h>
 #include <app/DebugBar.h>
 #include <app/Language.h>
+#include <app/LibraryStore.h>
 #include <app/Evaluator.h>
 #include <app/ProjectController.h>
 #include <app/SettingsSession.h>
@@ -10,6 +12,7 @@
 #include <ui/Splitter.h>
 #include <app/Viewport.h>
 
+#include <ui/ModeTabBar.h>
 #include <ui/TabMenuBar.h>
 #include <ui/View.h>
 
@@ -29,6 +32,10 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QShortcut>
+#include <QStackedWidget>
+
+#include <array>
+#include <map>
 
 namespace app {
 
@@ -43,6 +50,11 @@ MainSession::MainSession(QObject* parent)
     geometryTab_ = tabs_->addTab(QString());
     settingsTab_ = tabs_->addActionTab(QString());
     view()->add(tabs_);
+    modes_ = new ui::ModeTabBar;
+    modes_->setObjectName(QStringLiteral("modeTabs"));
+    modes_->addTab(QString());
+    modes_->addTab(QString());
+    view()->add(modes_);
 
     auto* content = new ui::View(ui::View::Orientation::Horizontal);
     content->setPadding(8);
@@ -51,7 +63,11 @@ MainSession::MainSession(QObject* parent)
     content->add(split, 1);
     geometry_ = new GeometryView;
     viewport_ = new Viewport;
-    split->add(geometry_, 1);
+    animation_ = new AnimationView(geometry_);
+    leftStack_ = new QStackedWidget;
+    leftStack_->addWidget(geometry_);
+    leftStack_->addWidget(animation_);
+    split->add(leftStack_, 1);
     auto* right = new ui::View(ui::View::Orientation::Vertical);
     right->setPadding(0);
     debugBar_ = new DebugBar(viewport_->options());
@@ -61,9 +77,16 @@ MainSession::MainSession(QObject* parent)
     split->setRatio({1, 2});
     view()->add(content, 1);
 
+    QString libraryError;
+    std::vector<cad::LibraryMesh> library;
+    const bool libraryLoaded = LibraryStore::load(library, &libraryError);
+    geometry_->setLibrary(std::move(library));
+
     cad::Document start;
     start.blocks.push_back(cad::makeBlock("cube"));
     geometry_->setDocument(std::move(start));
+    if (!libraryLoaded)
+        report(QStringLiteral("pustaka mesh gagal dimuat: %1").arg(libraryError), true);
 
     connect(debugBar_, &DebugBar::optionsChanged, viewport_, &Viewport::setOptions);
     project_ = new ProjectController(geometry_, this);
@@ -75,9 +98,13 @@ MainSession::MainSession(QObject* parent)
             fileAction(id);
         else if (id == GeometryView::manageLibraryId())
             manageLibrary();
-        else
+        else {
+            setAnimationMode(false);
             geometry_->addBlock(id);
+        }
     });
+    connect(animation_, &AnimationView::poseChanged, this, &MainSession::updateBones);
+    connect(modes_, &ui::ModeTabBar::currentChanged, this, [this](int tab) { setAnimationMode(tab == 1); });
 
     const auto shortcut = [this](const QKeySequence& keys, const QString& id) {
         auto* sc = new QShortcut(keys, view());
@@ -102,6 +129,11 @@ MainSession::MainSession(QObject* parent)
     historyShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z), true);
     connect(geometry_, &GeometryView::libraryChanged, this,
             [this] { tabs_->setGroups(geometryTab_, GeometryView::menuGroups(geometry_->library())); });
+    connect(geometry_, &GeometryView::libraryModified, this, [this] {
+        QString error;
+        if (!LibraryStore::save(geometry_->library(), &error))
+            report(QStringLiteral("pustaka mesh gagal disimpan: %1").arg(error), true);
+    });
     connect(geometry_, &GeometryView::bakeRequested, this, &MainSession::bakeBlock);
     connect(geometry_, &GeometryView::focusChanged, viewport_, &Viewport::setHighlightFocus);
     connect(geometry_, &GeometryView::pickModeChanged, viewport_, &Viewport::setPickMode);
@@ -121,6 +153,8 @@ MainSession::MainSession(QObject* parent)
 void MainSession::retranslate() {
     tabs_->setTabLabel(fileTab_, translate("tab.file"));
     tabs_->setTabLabel(geometryTab_, translate("tab.geometry"));
+    modes_->setTabLabel(0, translate("mode.geometry"));
+    modes_->setTabLabel(1, translate("mode.animation"));
     tabs_->setTabLabel(settingsTab_, translate("tab.settings"));
     tabs_->setGroups(fileTab_,
                      {{translate("menu.project"),
@@ -140,6 +174,7 @@ void MainSession::retranslate() {
 }
 
 void MainSession::onLeave() {
+    animation_->pause();
     tabs_->closeMenu();
 }
 
@@ -245,7 +280,42 @@ void MainSession::manageLibrary() {
     dialog.exec();
 }
 
+void MainSession::setAnimationMode(bool on) {
+    if (animationMode_ == on)
+        return;
+    animationMode_ = on;
+    modes_->setCurrent(on ? 1 : 0);
+    if (!on)
+        animation_->pause();
+    leftStack_->setCurrentWidget(on ? static_cast<QWidget*>(animation_) : static_cast<QWidget*>(geometry_));
+    int block = 0, modifier = 0;
+    cad::SelectionKind kind = cad::SelectionKind::Face;
+    viewport_->setPickMode(!on && geometry_->pickTarget(block, modifier, kind));
+    updateBones();
+}
+
+void MainSession::updateBones() {
+    if (animationMode_) {
+        viewport_->setPose(animation_->pose(), animation_->selectedIndex());
+        std::map<int, std::array<double, 16>> transforms;
+        const std::vector<cad::Bone>& bones = geometry_->animation().bones;
+        const auto& deltas = animation_->deltas();
+        for (std::size_t i = 0; i < bones.size() && i < deltas.size(); ++i)
+            transforms[bones[i].id] = deltas[i];
+        viewport_->setBoneTransforms(std::move(transforms));
+    } else {
+        viewport_->setPose({}, -1);
+        viewport_->setBoneTransforms({});
+    }
+}
+
 void MainSession::pickAt(const QPointF& position) {
+    if (animationMode_) {
+        const int index = pickBone(animation_->pose(), viewport_->viewProjection(), QSizeF(viewport_->size()), position);
+        if (index >= 0)
+            animation_->selectBone(geometry_->animation().bones[static_cast<std::size_t>(index)].id);
+        return;
+    }
     int block = 0, modifier = 0;
     cad::SelectionKind kind = cad::SelectionKind::Face;
     if (!geometry_->pickTarget(block, modifier, kind))
@@ -304,6 +374,7 @@ void MainSession::updateTitle() {
 
 void MainSession::report(const QString& text, bool error) {
     geometry_->setStatus(text, error);
+    animation_->setStatus(text, error);
 }
 
 QString MainSession::choose(FileChoice choice, const QString& suggestion) {

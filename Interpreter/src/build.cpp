@@ -188,7 +188,7 @@ struct Builder {
 
     bool cancelled() const { return options.cancel && options.cancel->load(); }
 
-    void visit(const Block& block, const Mat4& parentWorld) {
+    void visit(const Block& block, const Mat4& parentWorld, int inheritedBone = 0) {
         if (cancelled())
             return;
 
@@ -248,18 +248,25 @@ struct Builder {
         Part part;
         part.name = block.name.empty() ? type->label : block.name;
         part.block = index;
+        const int effectiveBone = block.bone != 0 ? block.bone : inheritedBone;
+        part.bone = effectiveBone;
         if (type->usesMesh)
             part.mesh = *block.mesh;
         else
             part.mesh = type->builder(view);
+        const std::array<double, 3> pivot = blockPivot(view, part.mesh);
+        for (std::size_t k = 0; k < 3; ++k)
+            part.pivot[k] = static_cast<float>(pivot[k]);
+        const Mat4 pivotShift = translation(-pivot[0], -pivot[1], -pivot[2]);
         std::vector<SelectionInfo> infos;
         bool failed = false;
-        for (std::size_t m = 0; m < block.modifiers.size() && !failed; ++m) {
+        for (std::size_t m = 0; m < block.modifiers.size(); ++m) {
             const Modifier& modifier = block.modifiers[m];
             const ModifierType* modifierType = findModifierType(modifier.type);
             const ParamView modifierView(modifierType->params, modifier.values);
             if (!modifierType->usesSelection) {
-                modifierType->apply(part.mesh, modifierView);
+                if (!failed)
+                    modifierType->apply(part.mesh, modifierView);
                 continue;
             }
 
@@ -270,26 +277,18 @@ struct Builder {
                 result.pick.valid = true;
                 result.pick.kind = selection.kind;
                 result.pick.mesh = part.mesh;
-                const Mat4 world = multiply(parentWorld, composeTransform(view));
+                const Mat4 world = multiply(multiply(parentWorld, composeTransform(view)), pivotShift);
                 for (int k = 0; k < 16; ++k)
                     result.pick.transform[k] = static_cast<float>(world[static_cast<std::size_t>(k)]);
             }
-            SelectionInfo info{index, static_cast<int>(m), elementCount(part.mesh, selection.kind), {}, {}};
-            if (selection.indices.empty()) {
-                result.diagnostics.push_back({Severity::Warning, index, prefix + "belum ada elemen terpilih"});
-                infos.push_back(std::move(info));
-                continue;
-            }
-            if (!selectionInRange(part.mesh, selection)) {
+            SelectionInfo info{index, static_cast<int>(m), elementCount(part.mesh, selection.kind), {}, {}, {}, false};
+            const bool inRange = selectionInRange(part.mesh, selection);
+            const auto describeTexts = [&] {
                 for (const int element : selection.indices) {
                     info.texts.push_back(describeElement(part.mesh, selection.kind, element));
                     info.elements.push_back(describeElementData(part.mesh, selection.kind, element));
                 }
-                infos.push_back(std::move(info));
-                result.diagnostics.push_back({Severity::Error, index, prefix + "ada elemen di luar jangkauan"});
-                failed = true;
-                break;
-            }
+            };
             const auto describeAll = [&] {
                 for (const int element : selection.indices) {
                     info.texts.push_back(describeElement(part.mesh, selection.kind, element));
@@ -300,13 +299,34 @@ struct Builder {
                         part.highlights.push_back(std::move(h));
                 }
             };
+            if (failed) {
+                if (inRange)
+                    describeTexts();
+                info.message = "dilewati karena modifier sebelumnya gagal";
+                infos.push_back(std::move(info));
+                continue;
+            }
+            if (selection.indices.empty()) {
+                info.message = "belum ada elemen terpilih";
+                result.diagnostics.push_back({Severity::Warning, index, prefix + info.message});
+                infos.push_back(std::move(info));
+                continue;
+            }
+            if (!inRange) {
+                describeTexts();
+                info.message = "ada elemen di luar jangkauan";
+                info.error = true;
+                result.diagnostics.push_back({Severity::Error, index, prefix + info.message});
+                infos.push_back(std::move(info));
+                failed = true;
+                continue;
+            }
             if (modifierType->minSelection > 0) {
                 std::set<int> distinct(selection.indices.begin(), selection.indices.end());
                 if (static_cast<int>(distinct.size()) < modifierType->minSelection) {
-                    result.diagnostics.push_back(
-                        {Severity::Warning, index,
-                         prefix + "pilih minimal " + std::to_string(modifierType->minSelection) +
-                             " elemen berbeda; modifier dilewati"});
+                    info.message = "pilih minimal " + std::to_string(modifierType->minSelection) +
+                                   " elemen berbeda; modifier dilewati";
+                    result.diagnostics.push_back({Severity::Warning, index, prefix + info.message});
                     describeAll();
                     infos.push_back(std::move(info));
                     continue;
@@ -314,12 +334,18 @@ struct Builder {
             }
             if (modifierType->reindexes)
                 describeAll();
+            const Mesh before = part.mesh;
             const std::string problem = modifierType->applySelected(part.mesh, modifierView, selection);
             if (!problem.empty()) {
-                infos.push_back(std::move(info));
+                part.mesh = before;
+                if (!modifierType->reindexes)
+                    describeAll();
+                info.message = problem;
+                info.error = true;
                 result.diagnostics.push_back({Severity::Error, index, prefix + problem});
+                infos.push_back(std::move(info));
                 failed = true;
-                break;
+                continue;
             }
             ensureFaces(part.mesh);
             if (!modifierType->reindexes)
@@ -335,7 +361,8 @@ struct Builder {
         part.color = {static_cast<float>(view.number("color.r") / 255.0),
                       static_cast<float>(view.number("color.g") / 255.0),
                       static_cast<float>(view.number("color.b") / 255.0), 1.0f};
-        const Mat4 transform = multiply(parentWorld, composeTransform(view));
+        const Mat4 frame = multiply(parentWorld, composeTransform(view));
+        const Mat4 transform = multiply(frame, pivotShift);
         for (int k = 0; k < 16; ++k)
             part.transform[k] = static_cast<float>(transform[static_cast<std::size_t>(k)]);
         typeOfIndex[index] = type;
@@ -344,7 +371,7 @@ struct Builder {
         result.scene.parts.push_back(std::move(part));
 
         for (const Block& child : block.children)
-            visit(child, transform);
+            visit(child, frame, effectiveBone);
     }
 
     bool validateModifier(int index, const BlockType& type, const Modifier& modifier) {

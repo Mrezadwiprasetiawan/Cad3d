@@ -387,8 +387,8 @@ void testMirrorWithSubdivision() {
     CHECK(modifiers[1].values.size() == 4);
 
     auto choices = view.findChildren<ui::ChoiceField*>();
-    CHECK(choices.size() == 2);
-    Q_EMIT choices[0]->activated(1);
+    CHECK(choices.size() == 3);
+    Q_EMIT choices[1]->activated(1);
     flush();
     CHECK(view.document().blocks[0].modifiers[1].values[1] == 1.0);
     CHECK(view.document().blocks[0].modifiers[0].values == std::vector<double>({1, 0, 0, 0, 0, 0}));
@@ -426,11 +426,11 @@ void testSelections() {
     const cad::Selection& selection = view.document().blocks[0].modifiers[0].selection;
     CHECK(selection.kind == cad::SelectionKind::Vertex && selection.indices.empty());
 
-    view.setSelectionInfos({{0, 0, 8, {}, {}}});
+    view.setSelectionInfos({{0, 0, 8, {}, {}, {}, false}});
     view.findChild<QToolButton*>(QStringLiteral("addElement"))->click();
     flush();
     CHECK(view.document().blocks[0].modifiers[0].selection.indices == std::vector<int>{0});
-    view.setSelectionInfos({{0, 0, 8, {"Titik 1 / 8 contoh"}, {}}});
+    view.setSelectionInfos({{0, 0, 8, {"Titik 1 / 8 contoh"}, {}, {}, false}});
     auto* info = view.findChild<QLabel*>(QStringLiteral("selectionInfo"));
     CHECK(info && info->text() == QStringLiteral("Titik 1 / 8 contoh"));
 
@@ -442,7 +442,7 @@ void testSelections() {
     face.vertexCount = 4;
     face.center[2] = 5;
     face.normal[2] = 1;
-    view.setSelectionInfos({{0, 0, 8, {"x"}, {face}}});
+    view.setSelectionInfos({{0, 0, 8, {"x"}, {face}, {}, false}});
     info = view.findChild<QLabel*>(QStringLiteral("selectionInfo"));
     CHECK(info && info->text() == QStringLiteral("Wajah 2 / 10 \u00B7 4 titik \u00B7 pusat (0, 0, 5) \u00B7 normal (0, 0, 1)"));
     app::Language::instance().install(app::Language::prepare(app::Language::directory(), QStringLiteral("en")));
@@ -451,7 +451,7 @@ void testSelections() {
     CHECK(info && info->text() == QStringLiteral("Face 2 / 10 \u00B7 4 points \u00B7 center (0, 0, 5) \u00B7 normal (0, 0, 1)"));
     app::Language::instance().install(app::Language::prepare(app::Language::directory(), QStringLiteral("id")));
     flush();
-    view.setSelectionInfos({{0, 0, 8, {"Titik 1 / 8 contoh"}, {}}});
+    view.setSelectionInfos({{0, 0, 8, {"Titik 1 / 8 contoh"}, {}, {}, false}});
 
     int changes = 0;
     QObject::connect(&view, &app::GeometryView::changed, [&] { ++changes; });
@@ -502,11 +502,17 @@ void testLibrary() {
 
     auto mesh = std::make_shared<cad::Mesh>(cad::build(view.document()).scene.parts[0].mesh);
     int libraryChanges = 0;
+    int libraryEdits = 0;
+    int documentChanges = 0;
     QObject::connect(&view, &app::GeometryView::libraryChanged, [&] { ++libraryChanges; });
+    QObject::connect(&view, &app::GeometryView::libraryModified, [&] { ++libraryEdits; });
+    QObject::connect(&view, &app::GeometryView::changed, [&] { ++documentChanges; });
+    const int undoBefore = view.undoDepth();
     view.addToLibrary(QStringLiteral("Kotak"), mesh);
     view.addToLibrary(QStringLiteral("Kotak"), mesh);
     flush();
-    CHECK(view.library().size() == 2 && libraryChanges == 2);
+    CHECK(view.library().size() == 2 && libraryChanges == 2 && libraryEdits == 2);
+    CHECK(documentChanges == 0 && view.undoDepth() == undoBefore);
     CHECK(view.library()[0].name == "Kotak" && view.library()[1].name == "Kotak 2");
 
     const auto groups = app::GeometryView::menuGroups(view.library());
@@ -534,6 +540,14 @@ void testLibrary() {
     CHECK(app::GeometryView::menuGroups(view.library())[2].items.size() == 2);
     CHECK(view.removeFromLibrary(0) && view.library().empty());
     CHECK(app::GeometryView::menuGroups(view.library())[2].items.isEmpty());
+
+    view.addToLibrary(QStringLiteral("Tetap"), mesh);
+    view.setDocument({});
+    CHECK(view.library().size() == 1 && view.library()[0].name == "Tetap");
+    view.addBlock(QStringLiteral("cube"));
+    view.addBlock(QStringLiteral("sphere"));
+    CHECK(view.undo() && view.library().size() == 1);
+    CHECK(view.redo() && view.library().size() == 1);
 }
 
 void testMenuGroups() {

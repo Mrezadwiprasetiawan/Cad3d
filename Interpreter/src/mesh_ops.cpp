@@ -1,3 +1,4 @@
+#include <array>
 #include <cad/mesh_ops.h>
 
 #include <algorithm>
@@ -253,6 +254,17 @@ bool subdivideOnce(Mesh& m, const SubdivisionOptions& options) {
             addFace(out, quad, 4);
         }
     }
+    std::vector<uint32_t> loose;
+    auto next = static_cast<uint32_t>(out.positions.size() / 3);
+    for (std::size_t i = 0; i + 1 < m.looseEdges.size(); i += 2) {
+        const uint32_t a = m.looseEdges[i], b = m.looseEdges[i + 1];
+        if (a == b || a >= vertexCount || b >= vertexCount)
+            continue;
+        push((vertexPoints[a] + vertexPoints[b]) * 0.5);
+        loose.insert(loose.end(), {a, next, next, b});
+        ++next;
+    }
+    out.looseEdges = std::move(loose);
     m = std::move(out);
     triangulate(m);
     return true;
@@ -416,6 +428,56 @@ Mesh bakeTransform(const Mesh& source, const float m[16]) {
     }
     triangulate(mesh);
     return mesh;
+}
+
+std::array<double, 3> boundsCenter(const Mesh& mesh) {
+    const std::size_t count = mesh.positions.size() / 3;
+    if (count == 0)
+        return {0, 0, 0};
+    std::array<double, 3> lo{}, hi{};
+    for (std::size_t k = 0; k < 3; ++k)
+        lo[k] = hi[k] = mesh.positions[k];
+    for (std::size_t v = 1; v < count; ++v)
+        for (std::size_t k = 0; k < 3; ++k) {
+            lo[k] = std::min<double>(lo[k], mesh.positions[v * 3 + k]);
+            hi[k] = std::max<double>(hi[k], mesh.positions[v * 3 + k]);
+        }
+    return {(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, (lo[2] + hi[2]) * 0.5};
+}
+
+std::array<double, 3> massCenter(const Mesh& mesh) {
+    const std::array<double, 3> reference = boundsCenter(mesh);
+    double volume = 0.0, area = 0.0;
+    std::array<double, 3> volumeSum{}, areaSum{};
+    for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+        double p[3][3];
+        for (std::size_t i = 0; i < 3; ++i)
+            for (std::size_t k = 0; k < 3; ++k)
+                p[i][k] = static_cast<double>(mesh.positions[mesh.indices[t + i] * 3 + k]) - reference[k];
+        const double cx = p[1][1] * p[2][2] - p[1][2] * p[2][1];
+        const double cy = p[1][2] * p[2][0] - p[1][0] * p[2][2];
+        const double cz = p[1][0] * p[2][1] - p[1][1] * p[2][0];
+        const double tetra = (p[0][0] * cx + p[0][1] * cy + p[0][2] * cz) / 6.0;
+        const double ux = p[1][0] - p[0][0], uy = p[1][1] - p[0][1], uz = p[1][2] - p[0][2];
+        const double vx = p[2][0] - p[0][0], vy = p[2][1] - p[0][1], vz = p[2][2] - p[0][2];
+        const double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        const double triangleArea = 0.5 * std::sqrt(nx * nx + ny * ny + nz * nz);
+        volume += tetra;
+        area += triangleArea;
+        for (std::size_t k = 0; k < 3; ++k) {
+            volumeSum[k] += tetra * (p[0][k] + p[1][k] + p[2][k]) * 0.25;
+            areaSum[k] += triangleArea * (p[0][k] + p[1][k] + p[2][k]) / 3.0;
+        }
+    }
+    std::array<double, 3> out = reference;
+    if (isClosedMesh(mesh) && std::fabs(volume) > 1e-12) {
+        for (std::size_t k = 0; k < 3; ++k)
+            out[k] += volumeSum[k] / volume;
+    } else if (area > 1e-12) {
+        for (std::size_t k = 0; k < 3; ++k)
+            out[k] += areaSum[k] / area;
+    }
+    return out;
 }
 
 }  // namespace cad

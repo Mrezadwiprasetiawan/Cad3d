@@ -1,3 +1,4 @@
+#include <ui/ModeTabBar.h>
 #include <ui/NumberField.h>
 #include <ui/ProgressIndicator.h>
 #include <ui/TabMenuBar.h>
@@ -113,6 +114,13 @@ int main(int argc, char** argv) {
                           {QStringLiteral("Grup Kosong"), {}, QStringLiteral("Belum ada")}});
     QObject::connect(tabs, &ui::TabMenuBar::itemActivated, last,
                      [last](int, const QString& id) { last->setText(QStringLiteral("menu: %1").arg(id)); });
+
+    caption(root, QStringLiteral("ModeTabBar (tab aktif terfokus)"));
+    auto* modes = root.emplace<ui::ModeTabBar>();
+    modes->addTab(QStringLiteral("Geometri"));
+    modes->addTab(QStringLiteral("Animasi"));
+    QObject::connect(modes, &ui::ModeTabBar::currentChanged, last,
+                     [last](int tab) { last->setText(QStringLiteral("mode: %1").arg(tab)); });
 
     root.addStretch();
 

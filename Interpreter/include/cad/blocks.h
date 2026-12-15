@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cad/geometry_api.h>
 
 #include <string>
@@ -72,6 +73,22 @@ const ModifierType* findModifierType(std::string_view id);
 Modifier makeModifier(std::string_view typeId);
 std::string applyModifiers(Block& block, std::size_t count);
 bool replaceBlockMesh(Block& block, Mesh mesh);
+
+// Titik asal (dalam koordinat lokal mesh) menurut param `pivot` dan `pivotAt`, dihitung dari mesh dasar.
+std::array<double, 3> blockPivot(const ParamView& view, const Mesh& base);
+// Mengubah mode titik asal otomatis (kotak batas / pusat massa) menjadi manual dengan nilai `pivot`,
+// supaya block tidak bergeser ketika mesh dasarnya diganti (mis. setelah Terapkan).
+void freezePivot(Block& block, const std::array<double, 3>& pivot);
+
+// Mengisi `values[index]`. Bila yang diubah mode atau koordinat titik asal, mesh tetap di tempatnya di dunia:
+// titik asal yang berpindah, `pos` disesuaikan (rotasi dan skala block ikut diperhitungkan). Berpindah ke mode
+// manual dari mode lain mengisi `pivotAt` dengan titik asal saat ini, jadi titik asal tidak lompat. Mengembalikan
+// true bila `pos` ikut berubah.
+bool setValueKeepingMesh(Block& block, int index, double value);
+
+// Mengosongkan `bone` pada block (dan turunannya) yang menunjuk bone yang tidak ada di `document.animation`.
+// Mengembalikan true bila ada yang diubah.
+bool dropMissingBones(Document& document);
 
 const std::vector<BlockType>& blockTypes();
 const BlockType* findBlockType(std::string_view id);

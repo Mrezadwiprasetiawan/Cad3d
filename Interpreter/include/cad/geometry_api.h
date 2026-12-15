@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cad/animation.h>
+
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -14,6 +16,8 @@ struct Mesh {
     std::vector<uint32_t> indices;
     std::vector<uint32_t> faceSizes;
     std::vector<uint32_t> faceIndices;
+    // Sisi lepas (tanpa wajah): pasangan indeks titik berurutan [a0, b0, a1, b1, ...].
+    std::vector<uint32_t> looseEdges;
 
     bool empty() const { return indices.empty(); }
 };
@@ -58,6 +62,8 @@ struct SelectionInfo {
     int count = 0;
     std::vector<std::string> texts;
     std::vector<ElementInfo> elements;
+    std::string message;
+    bool error = false;
 };
 
 struct Part {
@@ -65,8 +71,10 @@ struct Part {
     Mesh mesh;
     Color color;
     int block = -1;
+    int bone = 0;
     std::vector<Highlight> highlights;
 
+    float pivot[3] = {0, 0, 0};
     float transform[16] = {1, 0, 0, 0,
                            0, 1, 0, 0,
                            0, 0, 1, 0,
@@ -129,6 +137,7 @@ struct Block {
     std::vector<Modifier> modifiers;
     std::vector<MergeRef> merges;
     std::vector<Block> children;
+    int bone = 0;
     bool collapsed = false;
 };
 
@@ -140,6 +149,7 @@ struct LibraryMesh {
 struct Document {
     std::vector<Block> blocks;
     std::vector<LibraryMesh> library;
+    Animation animation;
 };
 
 EvalResult build(const Document& document, const EvalOptions& options = {});

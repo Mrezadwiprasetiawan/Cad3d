@@ -73,5 +73,19 @@ int main() {
                                            screenOf(vp, QVector3D(5, 0, 3), size));
     CHECK(movedFace == face);
 
+    {
+        std::vector<cad::PoseBone> bones(2);
+        bones[0].head = {0, 0, 0};
+        bones[0].tail = {0, 0, 10};
+        bones[1].head = {0, 5, 0};
+        bones[1].tail = {0, 5, 10};
+        const QPointF a = screenOf(vp, QVector3D(0, 0, 5), size);
+        const QPointF b = screenOf(vp, QVector3D(0, 5, 5), size);
+        CHECK(app::pickBone(bones, vp, size, a) == 0);
+        CHECK(app::pickBone(bones, vp, size, b) == 1);
+        CHECK(app::pickBone(bones, vp, size, QPointF(5, 5)) == -1);
+        CHECK(app::pickBone({}, vp, size, a) == -1);
+    }
+
     return failures == 0 ? 0 : 1;
 }

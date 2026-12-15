@@ -2,6 +2,7 @@
 
 #include <cad/geometry_api.h>
 
+#include <array>
 #include <cstddef>
 #include <initializer_list>
 #include <string>
@@ -35,6 +36,11 @@ struct MergeReport {
 };
 
 bool isClosedMesh(const Mesh& mesh);
+
+// Pusat kotak batas (titik tengah min/max tiap sumbu) dan pusat massa (pusat volume untuk
+// mesh tertutup; pusat luas permukaan untuk mesh terbuka). Mesh kosong memberi (0, 0, 0).
+std::array<double, 3> boundsCenter(const Mesh& mesh);
+std::array<double, 3> massCenter(const Mesh& mesh);
 std::string mergeMeshes(Mesh& target, const Mesh& other, const MergeOptions& options = {},
                         MergeReport* report = nullptr);
 

@@ -32,10 +32,10 @@ public:
 
     BlockCard(const cad::BlockType& type, const cad::Block& block, int number,
               const std::vector<cad::LibraryMesh>& library = {}, const std::vector<MergeTarget>& targets = {},
-              QWidget* parent = nullptr);
+              const std::vector<MergeTarget>& bones = {}, QWidget* parent = nullptr);
 
     bool isCollapsed() const { return collapsed_; }
-    void setSelectionInfo(int modifier, const QStringList& texts);
+    void setSelectionInfo(int modifier, const QStringList& texts, const QString& message = {}, bool error = false);
     int modifierOf(const QWidget* widget) const;
     void setPickActive(int modifier, bool active);
 
@@ -47,6 +47,7 @@ signals:
     void childRequested(const QString& typeId);
     void bakeRequested();
     void duplicateRequested();
+    void boneChanged(int boneId);
     void mergeAddRequested();
     void mergeRemoveRequested(int index);
     void mergeApplyRequested(int index);
@@ -76,6 +77,7 @@ private:
     void addRow(ui::View* body, const std::vector<cad::ParamDesc>& params, const std::vector<double>& values,
                 int begin, int end, const EditFn& onEdit);
     void addModifiers(ui::View* body, const cad::Block& block);
+    void addBoneBinding(ui::View* body, const cad::Block& block, const std::vector<MergeTarget>& bones);
     void addMerges(ui::View* body, const cad::Block& block, const std::vector<MergeTarget>& targets);
     void addSelectionEditor(ui::View* entry, int modifier, const cad::ModifierType& type,
                             const cad::Selection& selection);
@@ -88,6 +90,7 @@ private:
     std::vector<QPointer<QWidget>> entries_;
     std::vector<QPointer<QToolButton>> pickButtons_;
     std::vector<ui::View*> selectionLists_;
+    std::vector<QLabel*> selectionNotes_;
     std::vector<int> selectionSizes_;
     std::vector<QStringList> selectionTexts_;
 };

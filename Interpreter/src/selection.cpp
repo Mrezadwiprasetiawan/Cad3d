@@ -67,6 +67,11 @@ std::vector<std::array<uint32_t, 2>> uniqueEdges(const Mesh& mesh) {
         }
         cursor += n;
     }
+    for (std::size_t i = 0; i + 1 < mesh.looseEdges.size(); i += 2) {
+        const uint32_t a = mesh.looseEdges[i], b = mesh.looseEdges[i + 1];
+        if (a != b && seen.insert({std::min(a, b), std::max(a, b)}).second)
+            edges.push_back({a, b});
+    }
     return edges;
 }
 

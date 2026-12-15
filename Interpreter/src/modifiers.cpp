@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace cad {
@@ -50,6 +52,9 @@ void mirrorApply(Mesh& mesh, const ParamView& v) {
 
     ensureFaces(mesh);
     const auto offset = static_cast<uint32_t>(vertexCount);
+    const std::size_t looseCount = mesh.looseEdges.size();
+    for (std::size_t i = 0; i < looseCount; ++i)
+        mesh.looseEdges.push_back(mesh.looseEdges[i] + offset);
     const std::size_t faceCount = mesh.faceSizes.size();
     const std::size_t cornerCount = mesh.faceIndices.size();
     mesh.faceSizes.reserve(faceCount * 2);
@@ -203,6 +208,15 @@ std::string mergeVerticesApply(Mesh& mesh, const ParamView& v, const Selection& 
     }
     for (uint32_t& corner : corners)
         corner = renumber[corner];
+    std::vector<uint32_t> looseKept;
+    for (std::size_t e = 0; e + 1 < mesh.looseEdges.size(); e += 2) {
+        const uint32_t a = renumber[remap[mesh.looseEdges[e]]], b = renumber[remap[mesh.looseEdges[e + 1]]];
+        if (a != b) {
+            looseKept.push_back(a);
+            looseKept.push_back(b);
+        }
+    }
+    mesh.looseEdges = std::move(looseKept);
 
     mesh.positions = std::move(positions);
     mesh.faceSizes = std::move(sizes);
@@ -232,6 +246,8 @@ void fromRings(Mesh& mesh, const Rings& rings) {
     for (const auto& ring : rings)
         for (const uint32_t vertex : ring)
             used[vertex] = true;
+    for (const uint32_t vertex : mesh.looseEdges)
+        used[vertex] = true;
     std::vector<float> positions;
     uint32_t next = 0;
     for (std::size_t i = 0; i < vertexCount; ++i) {
@@ -248,15 +264,281 @@ void fromRings(Mesh& mesh, const Rings& rings) {
         for (const uint32_t vertex : ring)
             mesh.faceIndices.push_back(renumber[vertex]);
     }
+    for (uint32_t& vertex : mesh.looseEdges)
+        vertex = renumber[vertex];
     mesh.positions = std::move(positions);
     mesh.normals.clear();
     triangulate(mesh);
+}
+
+struct Vec {
+    double x = 0, y = 0, z = 0;
+};
+
+Vec vertexAt(const Mesh& mesh, uint32_t i) {
+    return {mesh.positions[i * 3], mesh.positions[i * 3 + 1], mesh.positions[i * 3 + 2]};
+}
+
+Vec minus(Vec a, Vec b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+double dotOf(Vec a, Vec b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec crossOf(Vec a, Vec b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+double lengthOf(Vec a) { return std::sqrt(dotOf(a, a)); }
+
+Vec ringNormal(const Mesh& mesh, const std::vector<uint32_t>& ring) {
+    Vec n;
+    for (std::size_t i = 0; i < ring.size(); ++i) {
+        const Vec a = vertexAt(mesh, ring[i]);
+        const Vec b = vertexAt(mesh, ring[(i + 1) % ring.size()]);
+        n.x += (a.y - b.y) * (a.z + b.z);
+        n.y += (a.z - b.z) * (a.x + b.x);
+        n.z += (a.x - b.x) * (a.y + b.y);
+    }
+    const double len = lengthOf(n);
+    if (len < 1e-18)
+        return {};
+    return {n.x / len, n.y / len, n.z / len};
+}
+
+bool straightAt(const Mesh& mesh, uint32_t before, uint32_t at, uint32_t after, double sinTolerance) {
+    const Vec a = minus(vertexAt(mesh, at), vertexAt(mesh, before));
+    const Vec b = minus(vertexAt(mesh, after), vertexAt(mesh, at));
+    const double la = lengthOf(a);
+    const double lb = lengthOf(b);
+    if (la < 1e-12 || lb < 1e-12)
+        return false;
+    return dotOf(a, b) > 0 && lengthOf(crossOf(a, b)) <= sinTolerance * la * lb;
+}
+
+struct ReduceRegion {
+    std::vector<std::size_t> faces;
+    std::vector<uint32_t> outline;
+    bool fixed = false;
+};
+
+void reduceApply(Mesh& mesh, const ParamView& v) {
+    ensureFaces(mesh);
+    if (mesh.faceSizes.empty())
+        return;
+    const double pi = 3.14159265358979323846;
+    const double tolerance = std::clamp(v.number("angle"), 0.0, 45.0) * pi / 180.0;
+    const double cosTolerance = std::cos(tolerance);
+    const double sinTolerance = std::sin(tolerance) + 1e-9;
+    const std::size_t maxSides = static_cast<std::size_t>(std::clamp(v.integer("maxSides"), 3, 64));
+
+    const Rings rings = toRings(mesh);
+    const std::size_t faceCount = rings.size();
+    const std::size_t vertexCount = mesh.positions.size() / 3;
+
+    std::vector<Vec> normals(faceCount);
+    for (std::size_t f = 0; f < faceCount; ++f)
+        normals[f] = ringNormal(mesh, rings[f]);
+
+    const auto key = [vertexCount](uint32_t a, uint32_t b) { return static_cast<uint64_t>(a) * vertexCount + b; };
+    std::unordered_map<uint64_t, long> owner;
+    for (std::size_t f = 0; f < faceCount; ++f)
+        for (std::size_t i = 0; i < rings[f].size(); ++i) {
+            const uint64_t k = key(rings[f][i], rings[f][(i + 1) % rings[f].size()]);
+            owner[k] = owner.count(k) ? -2 : static_cast<long>(f);
+        }
+    const auto neighbour = [&](uint32_t a, uint32_t b) -> long {
+        const auto forward = owner.find(key(a, b));
+        const auto back = owner.find(key(b, a));
+        if (forward == owner.end() || back == owner.end() || forward->second < 0 || back->second < 0)
+            return -1;
+        return back->second;
+    };
+
+    std::vector<long> regionOf(faceCount, -1);
+    std::vector<ReduceRegion> regions;
+    for (std::size_t seed = 0; seed < faceCount; ++seed) {
+        if (regionOf[seed] >= 0)
+            continue;
+        const long id = static_cast<long>(regions.size());
+        regions.emplace_back();
+        ReduceRegion& region = regions.back();
+        const bool flat = lengthOf(normals[seed]) > 0.5;
+        std::vector<std::size_t> stack{seed};
+        regionOf[seed] = id;
+        while (!stack.empty()) {
+            const std::size_t f = stack.back();
+            stack.pop_back();
+            region.faces.push_back(f);
+            if (!flat)
+                continue;
+            for (std::size_t i = 0; i < rings[f].size(); ++i) {
+                const long g = neighbour(rings[f][i], rings[f][(i + 1) % rings[f].size()]);
+                if (g < 0 || regionOf[static_cast<std::size_t>(g)] >= 0)
+                    continue;
+                if (dotOf(normals[seed], normals[static_cast<std::size_t>(g)]) < cosTolerance)
+                    continue;
+                regionOf[static_cast<std::size_t>(g)] = id;
+                stack.push_back(static_cast<std::size_t>(g));
+            }
+        }
+        std::sort(region.faces.begin(), region.faces.end());
+    }
+
+    for (ReduceRegion& region : regions) {
+        if (region.faces.size() == 1) {
+            region.outline = rings[region.faces[0]];
+            continue;
+        }
+        std::unordered_map<uint32_t, std::vector<uint32_t>> next;
+        std::size_t boundary = 0;
+        for (const std::size_t f : region.faces)
+            for (std::size_t i = 0; i < rings[f].size(); ++i) {
+                const uint32_t a = rings[f][i];
+                const uint32_t b = rings[f][(i + 1) % rings[f].size()];
+                const long g = neighbour(a, b);
+                if (g >= 0 && regionOf[static_cast<std::size_t>(g)] == regionOf[f])
+                    continue;
+                next[a].push_back(b);
+                ++boundary;
+            }
+        bool simple = boundary >= 3;
+        for (const auto& entry : next)
+            simple = simple && entry.second.size() == 1;
+        if (simple) {
+            const uint32_t start = next.begin()->first;
+            uint32_t at = start;
+            do {
+                region.outline.push_back(at);
+                at = next[at][0];
+            } while (at != start && region.outline.size() <= boundary && next.count(at));
+            simple = at == start && region.outline.size() == boundary;
+        }
+        if (!simple) {
+            region.outline.clear();
+            region.fixed = true;
+        }
+    }
+
+    std::vector<bool> loose(vertexCount, false);
+    for (const uint32_t vertex : mesh.looseEdges)
+        loose[vertex] = true;
+
+    std::vector<std::vector<uint32_t>> simplified(regions.size());
+    for (bool changed = true; changed;) {
+        changed = false;
+        std::vector<bool> blocked = loose;
+        for (const ReduceRegion& region : regions)
+            if (region.fixed)
+                for (const std::size_t f : region.faces)
+                    for (const uint32_t vertex : rings[f])
+                        blocked[vertex] = true;
+        std::vector<char> removable(vertexCount, 1);
+        for (std::size_t vertex = 0; vertex < vertexCount; ++vertex)
+            if (blocked[vertex])
+                removable[vertex] = 0;
+        for (const ReduceRegion& region : regions) {
+            if (region.fixed)
+                continue;
+            const std::size_t n = region.outline.size();
+            for (std::size_t i = 0; i < n; ++i) {
+                const uint32_t at = region.outline[i];
+                if (!straightAt(mesh, region.outline[(i + n - 1) % n], at, region.outline[(i + 1) % n], sinTolerance))
+                    removable[at] = 0;
+            }
+        }
+        for (std::size_t r = 0; r < regions.size(); ++r) {
+            ReduceRegion& region = regions[r];
+            if (region.fixed)
+                continue;
+            simplified[r].clear();
+            for (const uint32_t vertex : region.outline)
+                if (!removable[vertex])
+                    simplified[r].push_back(vertex);
+            bool ok = simplified[r].size() >= 3 && simplified[r].size() <= maxSides;
+            if (ok && region.faces.size() > 1) {
+                std::unordered_set<uint32_t> kept(simplified[r].begin(), simplified[r].end());
+                for (const std::size_t f : region.faces)
+                    for (const uint32_t vertex : rings[f])
+                        if (loose[vertex] && !kept.count(vertex))
+                            ok = false;
+            }
+            if (!ok) {
+                region.fixed = true;
+                changed = true;
+            }
+        }
+    }
+
+    Rings result;
+    for (std::size_t r = 0; r < regions.size(); ++r) {
+        const ReduceRegion& region = regions[r];
+        if (!region.fixed) {
+            result.push_back(simplified[r]);
+            continue;
+        }
+        if (maxSides < 4 || region.faces.size() < 2) {
+            for (const std::size_t f : region.faces)
+                result.push_back(rings[f]);
+            continue;
+        }
+        struct Candidate {
+            double score;
+            std::size_t f, g;
+            std::vector<uint32_t> quad;
+        };
+        std::vector<Candidate> candidates;
+        for (const std::size_t f : region.faces) {
+            if (rings[f].size() != 3)
+                continue;
+            for (std::size_t i = 0; i < 3; ++i) {
+                const uint32_t a = rings[f][i];
+                const uint32_t b = rings[f][(i + 1) % 3];
+                const uint32_t c = rings[f][(i + 2) % 3];
+                const long g = neighbour(a, b);
+                if (g < 0 || static_cast<std::size_t>(g) <= f || regionOf[static_cast<std::size_t>(g)] != static_cast<long>(r) ||
+                    rings[static_cast<std::size_t>(g)].size() != 3)
+                    continue;
+                uint32_t d = 0;
+                for (const uint32_t w : rings[static_cast<std::size_t>(g)])
+                    if (w != a && w != b)
+                        d = w;
+                const std::vector<uint32_t> quad{a, d, b, c};
+                const Vec n = normals[region.faces[0]];
+                bool convex = true;
+                double score = 0;
+                for (std::size_t k = 0; k < 4; ++k) {
+                    const Vec p = vertexAt(mesh, quad[(k + 3) % 4]);
+                    const Vec q = vertexAt(mesh, quad[k]);
+                    const Vec s = vertexAt(mesh, quad[(k + 1) % 4]);
+                    const Vec e1 = minus(q, p);
+                    const Vec e2 = minus(s, q);
+                    const double l = lengthOf(e1) * lengthOf(e2);
+                    if (l < 1e-18 || dotOf(crossOf(e1, e2), n) <= 1e-9 * l) {
+                        convex = false;
+                        break;
+                    }
+                    score += std::abs(dotOf(e1, e2) / l);
+                }
+                if (convex)
+                    candidates.push_back({score, f, static_cast<std::size_t>(g), quad});
+            }
+        }
+        std::stable_sort(candidates.begin(), candidates.end(),
+                         [](const Candidate& l, const Candidate& r) { return l.score < r.score; });
+        std::unordered_set<std::size_t> used;
+        for (const Candidate& c : candidates) {
+            if (used.count(c.f) || used.count(c.g))
+                continue;
+            used.insert(c.f);
+            used.insert(c.g);
+            result.push_back(c.quad);
+        }
+        for (const std::size_t f : region.faces)
+            if (!used.count(f))
+                result.push_back(rings[f]);
+    }
+    fromRings(mesh, result);
 }
 
 std::string removeApply(Mesh& mesh, const ParamView&, const Selection& selection) {
     ensureFaces(mesh);
     Rings rings = toRings(mesh);
     std::vector<bool> drop(rings.size(), false);
+    std::vector<bool> dropLoose(mesh.looseEdges.size() / 2, false);
 
     if (selection.kind == SelectionKind::Face) {
         for (const int face : selection.indices)
@@ -269,6 +551,8 @@ std::string removeApply(Mesh& mesh, const ParamView&, const Selection& selection
             for (const uint32_t vertex : rings[f])
                 if (chosen[vertex])
                     drop[f] = true;
+        for (std::size_t e = 0; e < dropLoose.size(); ++e)
+            dropLoose[e] = chosen[mesh.looseEdges[e * 2]] || chosen[mesh.looseEdges[e * 2 + 1]];
     } else {
         const auto edges = uniqueEdges(mesh);
         for (const int index : selection.indices) {
@@ -279,6 +563,11 @@ std::string removeApply(Mesh& mesh, const ParamView&, const Selection& selection
                     if ((a == edge[0] && b == edge[1]) || (a == edge[1] && b == edge[0]))
                         drop[f] = true;
                 }
+            for (std::size_t e = 0; e < dropLoose.size(); ++e) {
+                const uint32_t a = mesh.looseEdges[e * 2], b = mesh.looseEdges[e * 2 + 1];
+                if ((a == edge[0] && b == edge[1]) || (a == edge[1] && b == edge[0]))
+                    dropLoose[e] = true;
+            }
         }
     }
 
@@ -288,6 +577,12 @@ std::string removeApply(Mesh& mesh, const ParamView&, const Selection& selection
             kept.push_back(rings[f]);
     if (kept.empty())
         return "penghapusan membuang semua wajah";
+    std::vector<uint32_t> looseKept;
+    for (std::size_t e = 0; e < dropLoose.size(); ++e)
+        if (!dropLoose[e])
+            looseKept.insert(looseKept.end(), mesh.looseEdges.begin() + static_cast<std::ptrdiff_t>(e * 2),
+                             mesh.looseEdges.begin() + static_cast<std::ptrdiff_t>(e * 2 + 2));
+    mesh.looseEdges = std::move(looseKept);
     fromRings(mesh, kept);
     return {};
 }
@@ -334,13 +629,53 @@ std::string connectApply(Mesh& mesh, const ParamView&, const Selection& selectio
             rings.push_back(std::move(second));
             split = true;
         }
-        if (!split)
-            return adjacent ? "titik " + std::to_string(order[k] + 1) + " dan " + std::to_string(order[k + 1] + 1) +
-                                  " sudah terhubung oleh sisi"
-                            : "titik " + std::to_string(order[k] + 1) + " dan " + std::to_string(order[k + 1] + 1) +
-                                  " tidak berada di wajah yang sama";
+        if (split)
+            continue;
+        const std::string pair = "titik " + std::to_string(order[k] + 1) + " dan " + std::to_string(order[k + 1] + 1);
+        if (adjacent)
+            return pair + " sudah terhubung oleh sisi";
+        for (std::size_t e = 0; e + 1 < mesh.looseEdges.size(); e += 2)
+            if ((mesh.looseEdges[e] == a && mesh.looseEdges[e + 1] == b) ||
+                (mesh.looseEdges[e] == b && mesh.looseEdges[e + 1] == a))
+                return pair + " sudah terhubung oleh sisi";
+        mesh.looseEdges.push_back(a);
+        mesh.looseEdges.push_back(b);
     }
     fromRings(mesh, rings);
+    return {};
+}
+
+std::string createFaceApply(Mesh& mesh, const ParamView& v, const Selection& selection) {
+    std::vector<uint32_t> ring;
+    for (const int vertex : selection.indices) {
+        const auto id = static_cast<uint32_t>(vertex);
+        if (std::find(ring.begin(), ring.end(), id) != ring.end())
+            return "titik " + std::to_string(vertex + 1) + " dipilih lebih dari sekali";
+        ring.push_back(id);
+    }
+    if (ring.size() < 3)
+        return "pilih minimal tiga titik berbeda untuk membuat wajah";
+    ensureFaces(mesh);
+    if (v.number("flip") > 0.5)
+        std::reverse(ring.begin(), ring.end());
+    mesh.faceSizes.push_back(static_cast<uint32_t>(ring.size()));
+    mesh.faceIndices.insert(mesh.faceIndices.end(), ring.begin(), ring.end());
+    std::vector<uint32_t> looseKept;
+    for (std::size_t e = 0; e + 1 < mesh.looseEdges.size(); e += 2) {
+        const uint32_t a = mesh.looseEdges[e], b = mesh.looseEdges[e + 1];
+        bool covered = false;
+        for (std::size_t i = 0; i < ring.size() && !covered; ++i) {
+            const uint32_t p = ring[i], q = ring[(i + 1) % ring.size()];
+            covered = (p == a && q == b) || (p == b && q == a);
+        }
+        if (!covered) {
+            looseKept.push_back(a);
+            looseKept.push_back(b);
+        }
+    }
+    mesh.looseEdges = std::move(looseKept);
+    mesh.normals.clear();
+    triangulate(mesh);
     return {};
 }
 
@@ -430,6 +765,25 @@ std::vector<ModifierType> createModifiers() {
     connect.applySelected = &connectApply;
     types.push_back(std::move(connect));
 
+    ModifierType createFace;
+    createFace.id = "create_face";
+    createFace.label = "Buat wajah";
+    createFace.selectionKinds = 1u << static_cast<unsigned>(SelectionKind::Vertex);
+    createFace.usesSelection = true;
+    createFace.defaultKind = SelectionKind::Vertex;
+    createFace.minSelection = 3;
+    createFace.params.push_back({"flip", "Balik arah", "Balik arah", "Buat wajah", ParamKind::Bool, 0, 0, 1});
+    createFace.applySelected = &createFaceApply;
+    types.push_back(std::move(createFace));
+
+    ModifierType reduce;
+    reduce.id = "reduce";
+    reduce.label = "Reduksi";
+    reduce.params.push_back({"angle", "Toleransi sudut", "Toleransi sudut", "Reduksi", ParamKind::Float, 1, 0, 45});
+    reduce.params.push_back({"maxSides", "Sisi maksimum", "Sisi maksimum", "Reduksi", ParamKind::Int, 4, 3, 64});
+    reduce.apply = &reduceApply;
+    types.push_back(std::move(reduce));
+
     return types;
 }
 
@@ -459,6 +813,99 @@ Modifier makeModifier(std::string_view typeId) {
         modifier.selection.kind = type->defaultKind;
     }
     return modifier;
+}
+
+std::array<double, 3> blockPivot(const ParamView& view, const Mesh& base) {
+    switch (static_cast<int>(std::lround(view.number("pivot")))) {
+    case 1:
+        return boundsCenter(base);
+    case 2:
+        return massCenter(base);
+    case 3:
+        return {view.number("pivotAt.x"), view.number("pivotAt.y"), view.number("pivotAt.z")};
+    default:
+        return {0, 0, 0};
+    }
+}
+
+void freezePivot(Block& block, const std::array<double, 3>& pivot) {
+    const BlockType* type = findBlockType(block.type);
+    if (!type)
+        return;
+    const int mode = paramIndex(*type, "pivot");
+    if (mode < 0 || static_cast<std::size_t>(mode) >= block.values.size())
+        return;
+    const double current = block.values[static_cast<std::size_t>(mode)];
+    if (current != 1.0 && current != 2.0)
+        return;
+    block.values[static_cast<std::size_t>(mode)] = 3.0;
+    const char* ids[3] = {"pivotAt.x", "pivotAt.y", "pivotAt.z"};
+    for (int k = 0; k < 3; ++k) {
+        const int index = paramIndex(*type, ids[k]);
+        if (index >= 0 && static_cast<std::size_t>(index) < block.values.size())
+            block.values[static_cast<std::size_t>(index)] = pivot[static_cast<std::size_t>(k)];
+    }
+}
+
+namespace {
+
+std::array<double, 3> rotateScaled(const ParamView& view, const std::array<double, 3>& d) {
+    constexpr double kRadians = 3.14159265358979323846 / 180.0;
+    double x = d[0] * view.number("scale.x");
+    double y = d[1] * view.number("scale.y");
+    double z = d[2] * view.number("scale.z");
+    double c = std::cos(view.number("rot.x") * kRadians), s = std::sin(view.number("rot.x") * kRadians);
+    double ny = c * y - s * z;
+    double nz = s * y + c * z;
+    y = ny;
+    z = nz;
+    c = std::cos(view.number("rot.y") * kRadians);
+    s = std::sin(view.number("rot.y") * kRadians);
+    double nx = c * x + s * z;
+    nz = -s * x + c * z;
+    x = nx;
+    z = nz;
+    c = std::cos(view.number("rot.z") * kRadians);
+    s = std::sin(view.number("rot.z") * kRadians);
+    nx = c * x - s * y;
+    ny = s * x + c * y;
+    return {nx, ny, z};
+}
+
+}  // namespace
+
+bool setValueKeepingMesh(Block& block, int index, double value) {
+    const BlockType* type = findBlockType(block.type);
+    if (index < 0 || static_cast<std::size_t>(index) >= block.values.size())
+        return false;
+    const std::string& id = type && static_cast<std::size_t>(index) < type->params.size() ? type->params[static_cast<std::size_t>(index)].id : std::string();
+    const bool pivotParam = id == "pivot" || id == "pivotAt.x" || id == "pivotAt.y" || id == "pivotAt.z";
+    if (!type || !pivotParam || block.values.size() != type->params.size() || (type->usesMesh && !block.mesh)) {
+        block.values[static_cast<std::size_t>(index)] = value;
+        return false;
+    }
+
+    const Mesh base = type->usesMesh ? *block.mesh : type->builder(ParamView(type->params, block.values));
+    const std::array<double, 3> before = blockPivot(ParamView(type->params, block.values), base);
+    const double oldMode = block.values[static_cast<std::size_t>(paramIndex(*type, "pivot"))];
+    block.values[static_cast<std::size_t>(index)] = value;
+    if (id == "pivot" && std::lround(value) == 3 && std::lround(oldMode) != 3) {
+        const char* ids[3] = {"pivotAt.x", "pivotAt.y", "pivotAt.z"};
+        for (int k = 0; k < 3; ++k)
+            block.values[static_cast<std::size_t>(paramIndex(*type, ids[k]))] = before[static_cast<std::size_t>(k)];
+    }
+    const ParamView view(type->params, block.values);
+    const std::array<double, 3> after = blockPivot(view, base);
+    const std::array<double, 3> shift = rotateScaled(view, {after[0] - before[0], after[1] - before[1], after[2] - before[2]});
+    const char* posIds[3] = {"pos.x", "pos.y", "pos.z"};
+    bool moved = false;
+    for (int k = 0; k < 3; ++k) {
+        if (shift[static_cast<std::size_t>(k)] == 0.0)
+            continue;
+        block.values[static_cast<std::size_t>(paramIndex(*type, posIds[k]))] += shift[static_cast<std::size_t>(k)];
+        moved = true;
+    }
+    return moved;
 }
 
 bool replaceBlockMesh(Block& block, Mesh mesh) {
@@ -491,6 +938,7 @@ std::string applyModifiers(Block& block, std::size_t count) {
         return "block tidak memiliki data mesh";
 
     Mesh mesh = type->usesMesh ? *block.mesh : type->builder(ParamView(type->params, block.values));
+    const std::array<double, 3> pivot = blockPivot(ParamView(type->params, block.values), mesh);
     for (std::size_t m = 0; m < count; ++m) {
         const Modifier& modifier = block.modifiers[m];
         const ModifierType* modifierType = findModifierType(modifier.type);
@@ -526,8 +974,29 @@ std::string applyModifiers(Block& block, std::size_t count) {
     }
 
     replaceBlockMesh(block, std::move(mesh));
+    freezePivot(block, pivot);
     block.modifiers.erase(block.modifiers.begin(), block.modifiers.begin() + static_cast<std::ptrdiff_t>(count));
     return {};
+}
+
+namespace {
+
+bool dropMissingBones(std::vector<Block>& blocks, const Animation& animation) {
+    bool changed = false;
+    for (Block& block : blocks) {
+        if (block.bone != 0 && !findBone(animation, block.bone)) {
+            block.bone = 0;
+            changed = true;
+        }
+        changed = dropMissingBones(block.children, animation) || changed;
+    }
+    return changed;
+}
+
+}  // namespace
+
+bool dropMissingBones(Document& document) {
+    return dropMissingBones(document.blocks, document.animation);
 }
 
 }  // namespace cad

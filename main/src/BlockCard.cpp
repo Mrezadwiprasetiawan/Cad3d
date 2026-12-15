@@ -56,7 +56,7 @@ void mute(QWidget* widget) {
 
 BlockCard::BlockCard(const cad::BlockType& type, const cad::Block& block, int number,
                      const std::vector<cad::LibraryMesh>& library, const std::vector<MergeTarget>& targets,
-                     QWidget* parent)
+                     const std::vector<MergeTarget>& bones, QWidget* parent)
     : ui::View(Orientation::Vertical, parent), collapsed_(block.collapsed) {
     setSpacing(6);
 
@@ -173,6 +173,7 @@ BlockCard::BlockCard(const cad::BlockType& type, const cad::Block& block, int nu
     }
     scope_ = QStringLiteral("block");
     addParams(body_, type.params, block.values, true, [this](int k, double v) { emit valueEdited(k, v); });
+    addBoneBinding(body_, block, bones);
     addModifiers(body_, block);
     addMerges(body_, block, targets);
 
@@ -209,11 +210,19 @@ void BlockCard::addParams(ui::View* body, const std::vector<cad::ParamDesc>& par
     }
 }
 
-void BlockCard::setSelectionInfo(int modifier, const QStringList& texts) {
+void BlockCard::setSelectionInfo(int modifier, const QStringList& texts, const QString& message, bool error) {
     if (modifier < 0 || modifier >= static_cast<int>(selectionTexts_.size()))
         return;
     selectionTexts_[static_cast<std::size_t>(modifier)] = texts;
     fillSelectionRows(modifier);
+    if (static_cast<std::size_t>(modifier) < selectionNotes_.size() && selectionNotes_[static_cast<std::size_t>(modifier)]) {
+        QLabel* note = selectionNotes_[static_cast<std::size_t>(modifier)];
+        note->setText(message);
+        note->setProperty("error", error);
+        note->setStyleSheet(error ? QStringLiteral("color: %1;").arg(ui::Theme::current().danger.name())
+                                  : QStringLiteral("color: %1;").arg(ui::Theme::current().textMuted.name()));
+        note->setVisible(!message.isEmpty());
+    }
 }
 
 void BlockCard::fillSelectionRows(int modifier) {
@@ -263,6 +272,13 @@ void BlockCard::addSelectionEditor(ui::View* entry, int modifier, const cad::Mod
     list->setPadding(0);
     list->setSpacing(2);
     selectionLists_[static_cast<std::size_t>(modifier)] = list;
+
+    auto* note = entry->emplace<QLabel>(QString());
+    note->setObjectName(QStringLiteral("selectionNote"));
+    note->setWordWrap(true);
+    note->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    note->setVisible(false);
+    selectionNotes_[static_cast<std::size_t>(modifier)] = note;
 
     for (std::size_t e = 0; e < selection.indices.size(); ++e) {
         const int element = static_cast<int>(e);
@@ -359,6 +375,7 @@ void BlockCard::addModifiers(ui::View* body, const cad::Block& block) {
     entries_.assign(block.modifiers.size(), nullptr);
     pickButtons_.assign(block.modifiers.size(), nullptr);
     selectionLists_.assign(block.modifiers.size(), nullptr);
+    selectionNotes_.assign(block.modifiers.size(), nullptr);
     selectionTexts_.assign(block.modifiers.size(), QStringList{});
     for (std::size_t m = 0; m < block.modifiers.size(); ++m) {
         const cad::Modifier& modifier = block.modifiers[m];
@@ -409,6 +426,44 @@ void BlockCard::addModifiers(ui::View* body, const cad::Block& block) {
         for (QWidget* child : entry->findChildren<QWidget*>())
             child->installEventFilter(this);
     }
+}
+
+void BlockCard::addBoneBinding(ui::View* body, const cad::Block& block, const std::vector<MergeTarget>& bones) {
+    if (bones.empty() && block.bone == 0)
+        return;
+    auto* caption = body->emplace<QLabel>(translate("card.bone"));
+    ui::applyFontStyle(caption, {0.9});
+    mute(caption);
+
+    auto* row = body->emplace<ui::View>(Orientation::Horizontal);
+    row->setPadding(0);
+    row->setSpacing(4);
+    auto* label = row->emplace<QLabel>(translate("card.bone.follow"));
+    label->setMinimumWidth(rowLabelWidth(label));
+
+    auto* choice = new ui::ChoiceField;
+    choice->setObjectName(QStringLiteral("boneBinding"));
+    QStringList names{translate("card.bone.none")};
+    std::vector<int> ids{0};
+    int current = 0;
+    for (const MergeTarget& bone : bones) {
+        if (bone.id == block.bone)
+            current = static_cast<int>(ids.size());
+        ids.push_back(bone.id);
+        names << bone.label;
+    }
+    if (block.bone != 0 && current == 0) {
+        current = static_cast<int>(ids.size());
+        ids.push_back(block.bone);
+        names << translate("card.bone.missing");
+    }
+    choice->setChoices(names);
+    choice->setIndex(current);
+    row->add(choice, 1);
+    connect(choice, &ui::ChoiceField::indexChanged, this, [this, ids](int i) {
+        if (i >= 0 && i < static_cast<int>(ids.size()))
+            emit boneChanged(ids[static_cast<std::size_t>(i)]);
+    });
 }
 
 void BlockCard::addMerges(ui::View* body, const cad::Block& block, const std::vector<MergeTarget>& targets) {

@@ -1,4 +1,5 @@
 #include <app/Language.h>
+#include <app/LibraryStore.h>
 #include <app/GeometryView.h>
 #include <app/MainSession.h>
 #include <app/ProjectController.h>
@@ -34,6 +35,7 @@ int main(int argc, char** argv) {
     app::Language::instance().install(app::Language::prepare(app::Language::directory(), QStringLiteral("id")));
     QTemporaryDir dir;
     CHECK(dir.isValid());
+    app::LibraryStore::setPath(dir.filePath("library.cad3dlib"));
 
     app::MainSession session;
     app::GeometryView* geometry = session.geometryView();
@@ -146,6 +148,31 @@ int main(int argc, char** argv) {
     emit geometry->bakeRequested(0);
     CHECK(geometry->library().size() == libraryBefore + 1);
     CHECK(app::translate("library.defaultName") == "Mesh");
+    {
+        std::vector<cad::LibraryMesh> stored;
+        QString storeError;
+        CHECK(app::LibraryStore::load(stored, &storeError) && stored.size() == libraryBefore + 1 &&
+              stored.back().name == "Punyaku");
+    }
+    project->newProject();
+    CHECK(geometry->library().size() == libraryBefore + 1);
+    {
+        app::MainSession second;
+        CHECK(second.geometryView()->library().size() == libraryBefore + 1 &&
+              second.geometryView()->library().back().name == "Punyaku");
+    }
+    CHECK(geometry->renameLibrary(static_cast<int>(libraryBefore), QStringLiteral("Ganti")));
+    {
+        std::vector<cad::LibraryMesh> stored;
+        QString storeError;
+        CHECK(app::LibraryStore::load(stored, &storeError) && stored.back().name == "Ganti");
+    }
+    CHECK(geometry->removeFromLibrary(static_cast<int>(libraryBefore)));
+    {
+        std::vector<cad::LibraryMesh> stored;
+        QString storeError;
+        CHECK(app::LibraryStore::load(stored, &storeError) && stored.size() == libraryBefore);
+    }
 
     if (failures == 0)
         std::puts("main-session-test: ok");

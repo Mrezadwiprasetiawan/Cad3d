@@ -782,6 +782,7 @@ std::string mergeMeshes(Mesh& target, const Mesh& other, const MergeOptions& opt
         target.normals.clear();
         return {};
     }
+    target.looseEdges.clear();
 
     Vec lo{target.positions[0], target.positions[1], target.positions[2]}, hi = lo;
     for (const Mesh* m : {static_cast<const Mesh*>(&target), &other})

@@ -2,11 +2,15 @@
 #include <app/Language.h>
 #include <app/GeometryView.h>
 #include <app/ProjectController.h>
+#include <app/LibraryStore.h>
 #include <app/ProjectFile.h>
 
 #include <cad/blocks.h>
 #include <cad/obj.h>
 
+#include <QJsonObject>
+#include <QJsonDocument>
+#include <QJsonArray>
 #include <QApplication>
 #include <QFile>
 #include <QTemporaryDir>
@@ -56,6 +60,41 @@ void write(const QString& path, const QByteArray& data) {
     file.write(data);
 }
 
+void testLooseEdges() {
+    cad::Document doc;
+    cad::Block cube = cad::makeBlock("cube");
+    cad::Modifier connect = cad::makeModifier("connect");
+    connect.selection.kind = cad::SelectionKind::Vertex;
+    connect.selection.indices = {0, 6};
+    cube.modifiers.push_back(connect);
+    CHECK(cad::applyModifiers(cube, 1).empty());
+    doc.blocks.push_back(cube);
+    cad::Document back;
+    QString error;
+    CHECK(app::parseProject(app::serializeProject(doc), back, &error));
+    CHECK(back.blocks[0].mesh && back.blocks[0].mesh->looseEdges == std::vector<uint32_t>({0, 6}));
+}
+
+void testOldProjectWithoutPivot() {
+    cad::Document doc;
+    doc.blocks.push_back(cad::makeBlock("cube"));
+    QJsonDocument json = QJsonDocument::fromJson(app::serializeProject(doc));
+    QJsonObject root = json.object();
+    QJsonArray blocks = root.value(QStringLiteral("blocks")).toArray();
+    QJsonObject block = blocks[0].toObject();
+    QJsonArray values = block.value(QStringLiteral("values")).toArray();
+    for (int i = 0; i < 4; ++i)
+        values.removeLast();
+    block.insert(QStringLiteral("values"), values);
+    blocks[0] = block;
+    root.insert(QStringLiteral("blocks"), blocks);
+    cad::Document back;
+    QString error;
+    CHECK(app::parseProject(QJsonDocument(root).toJson(), back, &error));
+    CHECK(back.blocks[0].values == doc.blocks[0].values);
+    CHECK(cad::build(back).ok());
+}
+
 void testFormat() {
     cad::Document doc = sample();
     cad::ensureBlockIds(doc);
@@ -78,9 +117,8 @@ void testFormat() {
     CHECK(back.blocks[0].modifiers[1].selection.kind == cad::SelectionKind::Face &&
           back.blocks[0].modifiers[1].selection.indices == (std::vector<int>{4, 2}));
     CHECK(back.blocks[0].modifiers[0].values == doc.blocks[0].modifiers[0].values);
-    CHECK(back.library.size() == 1 && back.library[0].name == doc.library[0].name && back.library[0].mesh &&
-          back.library[0].mesh->positions == doc.library[0].mesh->positions &&
-          back.library[0].mesh->faceSizes == doc.library[0].mesh->faceSizes);
+    CHECK(back.library.empty());
+    CHECK(!QJsonDocument::fromJson(data).object().contains(QStringLiteral("library")));
     CHECK(back.blocks[0].children.size() == 1);
     CHECK(back.blocks[0].children[0].type == "sphere");
     CHECK(!back.blocks[0].mesh);
@@ -113,6 +151,56 @@ void testFormat() {
         close += "]}";
     }
     CHECK(!app::parseProject((deep + open + close + "]}").toUtf8(), back, &error));
+}
+
+void testLibraryFile() {
+    const cad::Document doc = sample();
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    app::LibraryStore::setPath(dir.filePath("sub/library.cad3dlib"));
+
+    std::vector<cad::LibraryMesh> loaded = {{"x", nullptr}};
+    QString error;
+    CHECK(app::LibraryStore::load(loaded, &error) && loaded.empty());
+
+    CHECK(app::LibraryStore::save(doc.library, &error));
+    loaded.clear();
+    CHECK(app::LibraryStore::load(loaded, &error));
+    CHECK(loaded.size() == 1 && loaded[0].name == doc.library[0].name && loaded[0].mesh &&
+          loaded[0].mesh->positions == doc.library[0].mesh->positions &&
+          loaded[0].mesh->faceSizes == doc.library[0].mesh->faceSizes &&
+          loaded[0].mesh->indices == doc.library[0].mesh->indices);
+
+    QFile bad(app::LibraryStore::path());
+    CHECK(bad.open(QIODevice::WriteOnly));
+    bad.write("{rusak");
+    bad.close();
+    CHECK(!app::LibraryStore::load(loaded, &error) && !error.isEmpty());
+    CHECK(!QFile::exists(app::LibraryStore::path()) && QFile::exists(app::LibraryStore::path() + ".rusak"));
+    CHECK(app::LibraryStore::load(loaded, &error) && loaded.empty());
+
+    CHECK(!app::parseLibrary("{\"format\":\"cad3d\"}", loaded, &error));
+    CHECK(!app::parseLibrary("{\"format\":\"cad3d-library\",\"version\":2,\"meshes\":[]}", loaded, &error));
+    CHECK(!app::parseLibrary("{\"format\":\"cad3d-library\",\"version\":1,\"meshes\":[{\"name\":\"a\"}]}", loaded, &error));
+
+    QJsonObject legacy = QJsonDocument::fromJson(app::serializeProject(doc)).object();
+    legacy.insert(QStringLiteral("library"), QJsonDocument::fromJson(app::serializeLibrary(doc.library)).object().value(QStringLiteral("meshes")));
+    cad::Document old;
+    CHECK(app::parseProject(QJsonDocument(legacy).toJson(), old, &error));
+    CHECK(old.library.size() == 1 && old.library[0].name == doc.library[0].name);
+
+    app::GeometryView view;
+    view.setLibrary({{"Lama", doc.library[0].mesh}});
+    int modified = 0;
+    QObject::connect(&view, &app::GeometryView::libraryModified, [&] { ++modified; });
+    view.setDocument(old);
+    CHECK(view.library().size() == 2 && view.library()[0].name == "Lama" && view.library()[1].name == doc.library[0].name);
+    CHECK(modified == 1);
+    view.setDocument(old);
+    CHECK(view.library().size() == 2 && modified == 1);
+    view.setDocument({});
+    CHECK(view.library().size() == 2);
+    app::LibraryStore::setPath(QString());
 }
 
 void testController() {
@@ -220,6 +308,9 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     app::Language::instance().install(app::Language::prepare(app::Language::directory(), QStringLiteral("id")));
     testFormat();
+    testOldProjectWithoutPivot();
+    testLooseEdges();
+    testLibraryFile();
     testController();
     if (failures == 0)
         std::puts("project-test: ok");

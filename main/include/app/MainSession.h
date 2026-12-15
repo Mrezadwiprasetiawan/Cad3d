@@ -7,12 +7,16 @@
 
 #include <functional>
 
+class QStackedWidget;
+
 namespace ui {
+class ModeTabBar;
 class TabMenuBar;
 }
 
 namespace app {
 
+class AnimationView;
 class DebugBar;
 class Evaluator;
 class ProjectController;
@@ -39,7 +43,11 @@ public:
     ProjectController* project() const { return project_; }
     int fileTab() const { return fileTab_; }
     int geometryTab() const { return geometryTab_; }
+    ui::ModeTabBar* modeTabs() const { return modes_; }
     int settingsTab() const { return settingsTab_; }
+    AnimationView* animationView() const { return animation_; }
+    bool animationMode() const { return animationMode_; }
+    void setAnimationMode(bool on);
 
     void fileAction(const QString& id);
     void setFileChooser(FileChooser chooser) { chooser_ = std::move(chooser); }
@@ -54,6 +62,7 @@ protected:
 
 private:
     void showResult();
+    void updateBones();
     void pickAt(const QPointF& position);
     void retranslate();
     void bakeBlock(int block);
@@ -68,7 +77,11 @@ private:
     void manageLibrary();
 
     ui::TabMenuBar* tabs_;
+    ui::ModeTabBar* modes_;
     GeometryView* geometry_;
+    AnimationView* animation_;
+    QStackedWidget* leftStack_;
+    bool animationMode_ = false;
     DebugBar* debugBar_;
     Viewport* viewport_;
     Evaluator* evaluator_;

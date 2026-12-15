@@ -56,6 +56,11 @@ public:
     bool pickTarget(int& block, int& modifier, cad::SelectionKind& kind) const;
     bool togglePickedElement(int element);
 
+    const cad::Animation& animation() const { return document_.animation; }
+    // Mengganti data animasi sebagai satu langkah undo (tanpa evaluasi ulang geometri); memancarkan animationChanged().
+    void setAnimation(cad::Animation animation, const QString& coalesceKey = {});
+
+    void setLibrary(std::vector<cad::LibraryMesh> library);
     void addToLibrary(const QString& name, std::shared_ptr<const cad::Mesh> mesh);
     bool renameLibrary(int index, const QString& name);
     bool removeFromLibrary(int index);
@@ -65,17 +70,20 @@ public:
 
 signals:
     void changed();
+    void animationChanged();
     void focusChanged(int block, int modifier);
     void pickModeChanged(bool active);
     void bakeRequested(int block);
     void libraryChanged();
+    void libraryModified();
 
 protected:
     bool event(QEvent* event) override;
 
 private:
     void rebuildCards();
-    void commit(const QString& coalesceKey = {});
+    void commit(const QString& coalesceKey = {}, bool geometry = true);
+    QString boneSignature() const;
     void trimHistory();
     void restore(cad::Document document);
     void buildLevel(ui::View* container, std::vector<cad::Block>& blocks, std::vector<int>& path, int& number);
@@ -84,6 +92,7 @@ private:
     std::vector<std::pair<int, QString>> mergeTargets(int exceptId) const;
     cad::Block blockFromId(const QString& id) const;
     QString uniqueLibraryName(const QString& wanted, int ignore) const;
+    bool mergeLibrary(const std::vector<cad::LibraryMesh>& entries);
     void applySelectionInfos();
     static QString describeElement(const cad::ElementInfo& element);
     int infoCount(const std::vector<int>& path, int modifier) const;
@@ -112,6 +121,7 @@ private:
     std::deque<cad::Document> redo_;
     QString lastKey_;
     qint64 lastCommitMs_ = 0;
+    QString boneSignature_;
 };
 
 }  // namespace app

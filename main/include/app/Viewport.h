@@ -9,6 +9,8 @@
 #include <QPointF>
 #include <QVector3D>
 
+#include <array>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -23,6 +25,7 @@ struct ViewportOptions {
     bool xray = false;
     bool vertices = false;
     bool edges = false;
+    bool origin = false;
 
     bool operator==(const ViewportOptions&) const = default;
 };
@@ -38,6 +41,10 @@ public:
     void frameScene();
 
     void setHighlightFocus(int block, int modifier);
+    // Bone yang digambar di atas scene (kosong = tidak ada); `selected` adalah indeks di `bones` atau -1.
+    void setPose(std::vector<cad::PoseBone> bones, int selected);
+    // Pemindahan pose per id bone (matriks column-major, istirahat -> pose) untuk part yang terikat bone.
+    void setBoneTransforms(std::map<int, std::array<double, 16>> transforms);
     void setPickMode(bool on);
     bool pickMode() const { return pickMode_; }
     const QMatrix4x4& viewProjection() const { return viewProjection_; }
@@ -75,6 +82,9 @@ private:
     void drawAxisIndicator(QPainter& painter);
     void drawCameraScale(QPainter& painter);
     void drawSelections(QPainter& painter);
+    void drawOrigins(QPainter& painter);
+    void drawBones(QPainter& painter);
+    void applyBoneTransforms();
 
     ViewportOptions options_;
     Overlay* overlay_ = nullptr;
@@ -94,6 +104,10 @@ private:
     int focusBlock_ = -1;
     int focusModifier_ = -1;
     QMatrix4x4 viewProjection_;
+    std::vector<cad::PoseBone> bones_;
+    int selectedBone_ = -1;
+    std::map<int, QMatrix4x4> boneDeltas_;
+    std::vector<std::array<float, 16>> restTransforms_;
 
     QOpenGLFunctions_3_3_Core gl_;
     QOpenGLShaderProgram meshProgram_;

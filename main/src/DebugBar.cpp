@@ -20,6 +20,8 @@ DebugBar::DebugBar(const ViewportOptions& initial, QWidget* parent)
     vertices_->setObjectName(QStringLiteral("vertices"));
     edges_ = emplace<QCheckBox>(QString());
     edges_->setObjectName(QStringLiteral("edges"));
+    origin_ = emplace<QCheckBox>(QString());
+    origin_->setObjectName(QStringLiteral("origin"));
     addStretch();
 
     axis_->setChecked(initial.axisIndicator);
@@ -27,11 +29,12 @@ DebugBar::DebugBar(const ViewportOptions& initial, QWidget* parent)
     xray_->setChecked(initial.xray);
     vertices_->setChecked(initial.vertices);
     edges_->setChecked(initial.edges);
+    origin_->setChecked(initial.origin);
 
     retranslate();
     connect(&Language::instance(), &Language::changed, this, &DebugBar::retranslate);
 
-    for (QCheckBox* box : {axis_, scale_, xray_, vertices_, edges_})
+    for (QCheckBox* box : {axis_, scale_, xray_, vertices_, edges_, origin_})
         connect(box, &QCheckBox::toggled, this, [this] { emit optionsChanged(options()); });
 }
 
@@ -41,6 +44,7 @@ void DebugBar::retranslate() {
     xray_->setText(translate("debug.xray"));
     vertices_->setText(translate("debug.vertices"));
     edges_->setText(translate("debug.edges"));
+    origin_->setText(translate("debug.origin"));
 }
 
 ViewportOptions DebugBar::options() const {
@@ -50,6 +54,7 @@ ViewportOptions DebugBar::options() const {
     options.xray = xray_->isChecked();
     options.vertices = vertices_->isChecked();
     options.edges = edges_->isChecked();
+    options.origin = origin_->isChecked();
     return options;
 }
 

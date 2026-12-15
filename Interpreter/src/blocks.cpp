@@ -21,6 +21,7 @@ constexpr double kMaxAngle = 3600.0;
 const char* const kShapeGroup = "Bentuk";
 const char* const kTransformGroup = "Transform";
 const char* const kColorGroup = "Warna";
+const char* const kPivotGroup = "Titik asal";
 
 struct Triple {
     const char* suffixes[3];
@@ -58,6 +59,10 @@ BlockType make(std::string id, std::string label, BlockCategory category, std::v
            kMaxAngle);
     triple(shape, "Skala", kTransformGroup, "scale", kXyz, ParamKind::Float, scale, kMinSize, kMaxSize);
     triple(shape, "Warna (0-255)", kColorGroup, "color", kRgb, ParamKind::Int, color, 0, 255);
+    shape.push_back({"pivot", "Titik asal", "Titik asal", kPivotGroup, ParamKind::Choice, 0, 0, 3,
+                     {"Titik asal mesh", "Pusat kotak batas", "Pusat massa", "Manual"}});
+    const double pivotAt[3] = {0, 0, 0};
+    triple(shape, "Titik asal manual", kPivotGroup, "pivotAt", kXyz, ParamKind::Float, pivotAt, -kRange, kRange);
 
     BlockType type;
     type.id = std::move(id);

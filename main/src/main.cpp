@@ -2,6 +2,7 @@
 #include <app/FontSettings.h>
 #include <app/GeometryView.h>
 #include <app/Language.h>
+#include <app/LibraryStore.h>
 #include <app/ProjectController.h>
 #include <app/LoadingSession.h>
 #include <app/SettingsSession.h>
@@ -13,10 +14,13 @@
 #include <ui/TabMenuBar.h>
 #include <ui/Theme.h>
 
+#include <app/AnimationView.h>
 #include <cad/blocks.h>
 
 #include <QApplication>
 #include <QDir>
+#include <QFile>
+#include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTimer>
 
@@ -91,6 +95,7 @@ void captureScreens(ui::SessionHost& host, app::MainSession* session, const QStr
         app::ViewportOptions options = session->viewport()->options();
         options.vertices = true;
         options.edges = true;
+        options.origin = true;
         session->viewport()->setOptions(options);
     });
     QTimer::singleShot(6190, &host, [save] { save(QStringLiteral("main-edges.png")); });
@@ -98,6 +103,7 @@ void captureScreens(ui::SessionHost& host, app::MainSession* session, const QStr
         app::ViewportOptions options = session->viewport()->options();
         options.vertices = false;
         options.edges = false;
+        options.origin = false;
         session->viewport()->setOptions(options);
     });
     QTimer::singleShot(6200, &host, [session, dir] {
@@ -221,7 +227,46 @@ void captureScreens(ui::SessionHost& host, app::MainSession* session, const QStr
             settings->goBack();
     });
     QTimer::singleShot(16300, &host, [save] { save(QStringLiteral("main-back.png")); });
-    QTimer::singleShot(17300, &host, [] { QCoreApplication::exit(0); });
+    QTimer::singleShot(16400, &host, [session] {
+        cad::Document doc;
+        doc.blocks.push_back(cad::makeBlock("cube"));
+        cad::Animation& anim = doc.animation;
+        const int hip = cad::addBone(anim, 0);
+        const int spine = cad::addBone(anim, hip);
+        const int arm = cad::addBone(anim, spine);
+        anim.bones[0].name = "Pinggul";
+        anim.bones[1].name = "Tulang belakang";
+        anim.bones[2].name = "Lengan";
+        anim.bones[2].restRotation = {0, 90, 0};
+        cad::Keyframe a;
+        a.frame = 0;
+        cad::Keyframe b;
+        b.frame = 30;
+        b.pose.rotation = {0, 35, 0};
+        cad::Keyframe c;
+        c.frame = 60;
+        cad::setKey(anim.bones[1], a);
+        cad::setKey(anim.bones[1], b);
+        cad::setKey(anim.bones[1], c);
+        b.pose.rotation = {60, 0, 0};
+        cad::setKey(anim.bones[2], a);
+        cad::setKey(anim.bones[2], b);
+        (void)hip;
+        doc.blocks[0].bone = spine;
+        cad::Block ball = cad::makeBlock("sphere");
+        cad::setParam(ball, "pos.y", 14);
+        ball.bone = arm;
+        doc.blocks.push_back(ball);
+        session->geometryView()->setDocument(doc);
+        session->setAnimationMode(true);
+        session->animationView()->selectBone(spine);
+        session->animationView()->setFrame(30);
+        session->viewport()->camera().orbit(-30.0f, 10.0f);
+    });
+    QTimer::singleShot(17100, &host, [save] { save(QStringLiteral("main-animation.png")); });
+    QTimer::singleShot(17200, &host, [session] { session->setAnimationMode(false); });
+    QTimer::singleShot(17700, &host, [save] { save(QStringLiteral("main-animation-back.png")); });
+    QTimer::singleShot(18300, &host, [] { QCoreApplication::exit(0); });
 }
 
 }  // namespace
@@ -243,6 +288,12 @@ int main(int argc, char** argv) {
     host.setWindowTitle(QStringLiteral("Cad3D"));
     host.resize(1100, 700);
     const bool grabbing = app.arguments().contains(QStringLiteral("--grab"));
+    if (grabbing) {
+        const QString scratch = QStandardPaths::writableLocation(QStandardPaths::TempLocation) +
+                                QStringLiteral("/cad3d-grab-library.cad3dlib");
+        QFile::remove(scratch);
+        app::LibraryStore::setPath(scratch);
+    }
     host.emplace<app::LoadingSession>(grabbing ? 1000 : 400);
     auto* mainSession = host.emplace<app::MainSession>();
     host.show();

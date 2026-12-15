@@ -5,6 +5,7 @@
 #include <QVector3D>
 #include <QVector4D>
 
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -182,6 +183,33 @@ int pickElement(const cad::Mesh& mesh, cad::SelectionKind kind, const QMatrix4x4
         return pickFace(mesh, model, viewProjection, size, pixel);
     }
     return -1;
+}
+
+int pickBone(const std::vector<cad::PoseBone>& bones, const QMatrix4x4& viewProjection, const QSizeF& size,
+             const QPointF& pixel) {
+    constexpr double kBoneRadius = 12.0;
+    const auto toScreen = [&](const std::array<double, 3>& p, QPointF& out) {
+        const QVector4D clip = viewProjection * QVector4D(static_cast<float>(p[0]), static_cast<float>(p[1]),
+                                                          static_cast<float>(p[2]), 1.0f);
+        if (clip.w() <= 1e-6f)
+            return false;
+        out = QPointF((clip.x() / clip.w() * 0.5 + 0.5) * size.width(),
+                      (1.0 - (clip.y() / clip.w() * 0.5 + 0.5)) * size.height());
+        return true;
+    };
+    int best = -1;
+    double bestDistance = kBoneRadius;
+    for (std::size_t i = 0; i < bones.size(); ++i) {
+        QPointF a, b;
+        if (!toScreen(bones[i].head, a) || !toScreen(bones[i].tail, b))
+            continue;
+        const double d = segmentDistance(pixel, a, b);
+        if (d <= bestDistance) {
+            bestDistance = d;
+            best = static_cast<int>(i);
+        }
+    }
+    return best;
 }
 
 }  // namespace app

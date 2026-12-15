@@ -1,5 +1,6 @@
 #include <ui/ChoiceField.h>
 #include <ui/NumberField.h>
+#include <ui/ModeTabBar.h>
 #include <ui/TabMenuBar.h>
 #include <ui/Splitter.h>
 #include <ui/View.h>
@@ -363,6 +364,38 @@ void testSplitter() {
     CHECK(!split.childrenCollapsible());
 }
 
+void testModeTabBar() {
+    ui::ModeTabBar bar;
+    bar.addTab(QStringLiteral("Satu"));
+    bar.addTab(QStringLiteral("Dua"));
+    bar.resize(400, bar.sizeHint().height());
+    bar.show();
+    QApplication::processEvents();
+    int changes = 0, last = -1;
+    QObject::connect(&bar, &ui::ModeTabBar::currentChanged, [&](int tab) {
+        ++changes;
+        last = tab;
+    });
+    CHECK(bar.tabCount() == 2 && bar.current() == 0);
+    const auto click = [&](int tab) {
+        const QPointF position = bar.tabRect(tab).center();
+        QMouseEvent press(QEvent::MouseButtonPress, position, bar.mapToGlobal(position), Qt::LeftButton, Qt::LeftButton,
+                          Qt::NoModifier);
+        QApplication::sendEvent(&bar, &press);
+    };
+    click(1);
+    CHECK(bar.current() == 1 && changes == 1 && last == 1);
+    click(1);
+    CHECK(changes == 1);
+    bar.setCurrent(0);
+    CHECK(bar.current() == 0 && changes == 1);
+    bar.setCurrent(5);
+    CHECK(bar.current() == 0);
+    bar.setTabLabel(1, QStringLiteral("Tab yang jauh lebih panjang"));
+    CHECK(bar.tabRect(1).width() > bar.tabRect(0).width());
+    CHECK(bar.tabLabel(1) == QStringLiteral("Tab yang jauh lebih panjang"));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -377,6 +410,7 @@ int main(int argc, char** argv) {
     testTabMenuClick();
     testTabMenuClampsToWindow();
     testSplitter();
+    testModeTabBar();
     if (failures == 0)
         std::puts("ui-widgets-test: ok");
     return failures == 0 ? 0 : 1;

@@ -38,12 +38,14 @@ bool writeFile(const QString& path, const std::string& content, QString* error) 
 }  // namespace
 
 ProjectController::ProjectController(GeometryView* view, QObject* parent) : QObject(parent), view_(view) {
-    connect(view_, &GeometryView::changed, this, [this] {
+    const auto markDirty = [this] {
         if (!dirty_) {
             dirty_ = true;
             emit stateChanged();
         }
-    });
+    };
+    connect(view_, &GeometryView::changed, this, markDirty);
+    connect(view_, &GeometryView::animationChanged, this, markDirty);
 }
 
 QString ProjectController::displayName() const {

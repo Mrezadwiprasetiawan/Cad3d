@@ -1,4 +1,7 @@
+#include <array>
+#include <algorithm>
 #include <cad/blocks.h>
+#include <cad/selection.h>
 #include <cad/mesh_ops.h>
 #include <cad/obj.h>
 
@@ -726,6 +729,27 @@ void testSelection() {
     CHECK(after.ok() && std::abs(signedVolume(after.scene.parts[0].mesh) - 2500.0) < 1e-1);
 }
 
+void testBoneBinding() {
+    cad::Document doc;
+    cad::Block parent = cad::makeBlock("cube");
+    parent.bone = 3;
+    cad::Block child = cad::makeBlock("sphere");
+    cad::Block bound = cad::makeBlock("cone");
+    bound.bone = 7;
+    child.children.push_back(bound);
+    parent.children.push_back(child);
+    doc.blocks.push_back(parent);
+    doc.blocks.push_back(cad::makeBlock("cube"));
+    const cad::EvalResult result = cad::build(doc);
+    CHECK(result.scene.parts.size() == 4);
+    if (result.scene.parts.size() == 4) {
+        CHECK(result.scene.parts[0].bone == 3);
+        CHECK(result.scene.parts[1].bone == 3);
+        CHECK(result.scene.parts[2].bone == 7);
+        CHECK(result.scene.parts[3].bone == 0);
+    }
+}
+
 void testBake() {
     cad::Document doc;
     cad::Block cube = cad::makeBlock("cube");
@@ -755,6 +779,126 @@ void testBake() {
     reuse.blocks.push_back(block);
     const cad::EvalResult again = cad::build(reuse);
     CHECK(again.ok() && std::abs(signedVolume(again.scene.parts[0].mesh) - 2000.0) < 1.0);
+}
+
+std::array<double, 3> worldBoundsCenter(const cad::Part& part) {
+    std::array<double, 3> lo{1e30, 1e30, 1e30}, hi{-1e30, -1e30, -1e30};
+    const auto& m = part.transform;
+    for (std::size_t v = 0; v < part.mesh.positions.size() / 3; ++v) {
+        const double x = part.mesh.positions[v * 3], y = part.mesh.positions[v * 3 + 1],
+                     z = part.mesh.positions[v * 3 + 2];
+        const double w[3] = {m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13],
+                             m[2] * x + m[6] * y + m[10] * z + m[14]};
+        for (int k = 0; k < 3; ++k) {
+            lo[static_cast<std::size_t>(k)] = std::min(lo[static_cast<std::size_t>(k)], w[k]);
+            hi[static_cast<std::size_t>(k)] = std::max(hi[static_cast<std::size_t>(k)], w[k]);
+        }
+    }
+    return {(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2};
+}
+
+void testPivotKeepsMesh() {
+    cad::Block cone = cad::makeBlock("cone");
+    cad::setParam(cone, "pos.x", 10);
+    cad::setParam(cone, "pos.y", -3);
+    cad::setParam(cone, "pos.z", 2);
+    cad::setParam(cone, "rot.z", 35);
+    cad::setParam(cone, "rot.x", 20);
+    cad::setParam(cone, "scale.x", 2);
+    cad::setParam(cone, "scale.y", 0.5);
+    cad::setParam(cone, "scale.z", 3);
+    const cad::BlockType* type = cad::findBlockType("cone");
+    auto center = [&](const cad::Block& block) {
+        cad::Document doc;
+        doc.blocks.push_back(block);
+        const cad::EvalResult result = cad::build(doc);
+        CHECK(result.ok() && result.scene.parts.size() == 1);
+        return worldBoundsCenter(result.scene.parts[0]);
+    };
+    const auto start = center(cone);
+    const auto close = [&](const std::array<double, 3>& a, const std::array<double, 3>& b) {
+        return std::abs(a[0] - b[0]) < 1e-4 && std::abs(a[1] - b[1]) < 1e-4 && std::abs(a[2] - b[2]) < 1e-4;
+    };
+    const int pivot = cad::paramIndex(*type, "pivot");
+    const int pos = cad::paramIndex(*type, "pos.x");
+
+    CHECK(cad::setValueKeepingMesh(cone, pivot, 2));
+    CHECK(close(center(cone), start));
+    CHECK(cad::setValueKeepingMesh(cone, pivot, 1));
+    CHECK(close(center(cone), start));
+    const double posAfterBounds = cone.values[static_cast<std::size_t>(pos)];
+    CHECK(!cad::setValueKeepingMesh(cone, pivot, 1));
+    CHECK(cone.values[static_cast<std::size_t>(pos)] == posAfterBounds);
+
+    CHECK(!cad::setValueKeepingMesh(cone, pivot, 3));
+    CHECK(close(center(cone), start));
+    CHECK(cad::setValueKeepingMesh(cone, cad::paramIndex(*type, "pivotAt.x"), 0.75));
+    CHECK(close(center(cone), start));
+    CHECK(cad::setValueKeepingMesh(cone, cad::paramIndex(*type, "pivotAt.z"), -1.5));
+    CHECK(close(center(cone), start));
+    CHECK(cad::setValueKeepingMesh(cone, pivot, 0));
+    CHECK(close(center(cone), start));
+
+    const double scaleBefore = cone.values[static_cast<std::size_t>(cad::paramIndex(*type, "scale.x"))];
+    CHECK(!cad::setValueKeepingMesh(cone, cad::paramIndex(*type, "scale.x"), 4));
+    CHECK(cone.values[static_cast<std::size_t>(cad::paramIndex(*type, "scale.x"))] == 4 && scaleBefore == 2);
+    CHECK(!cad::setValueKeepingMesh(cone, 999, 1));
+}
+
+void testPivot() {
+    auto build1 = [](const cad::Block& block) {
+        cad::Document doc;
+        doc.blocks.push_back(block);
+        return cad::build(doc);
+    };
+    cad::Block cone = cad::makeBlock("cone");
+    cad::setParam(cone, "pos.x", 10);
+    cad::setParam(cone, "pos.y", 0);
+    cad::setParam(cone, "pos.z", 0);
+    auto result = build1(cone);
+    CHECK(result.ok());
+
+    cad::setParam(cone, "pivot", 1);
+    result = build1(cone);
+    CHECK(result.ok());
+    const auto centered = worldBoundsCenter(result.scene.parts[0]);
+    CHECK(std::abs(centered[0] - 10) < 1e-4 && std::abs(centered[1]) < 1e-4 && std::abs(centered[2]) < 1e-4);
+
+    cad::setParam(cone, "scale.x", 3);
+    cad::setParam(cone, "scale.z", 3);
+    result = build1(cone);
+    const auto scaled = worldBoundsCenter(result.scene.parts[0]);
+    CHECK(std::abs(scaled[0] - 10) < 1e-4 && std::abs(scaled[2]) < 1e-4);
+
+    cad::setParam(cone, "pivot", 2);
+    result = build1(cone);
+    const auto mass = worldBoundsCenter(result.scene.parts[0]);
+    CHECK(mass[2] > 1e-3);
+
+    cad::Block cube = cad::makeBlock("cube");
+    cad::setParam(cube, "pos.z", 0);
+    cad::setParam(cube, "pivot", 3);
+    cad::setParam(cube, "pivotAt.x", 5);
+    result = build1(cube);
+    const auto manual = worldBoundsCenter(result.scene.parts[0]);
+    CHECK(std::abs(manual[0] + 5) < 1e-4);
+    CHECK(std::abs(result.scene.parts[0].pivot[0] - 5) < 1e-6);
+
+    cad::Block baked = cone;
+    cad::setParam(baked, "pivot", 2);
+    cad::setParam(baked, "pos.x", 0);
+    baked.modifiers = {cad::makeModifier("subdivision")};
+    result = build1(baked);
+    CHECK(result.ok());
+    float before[16];
+    std::copy(result.scene.parts[0].transform, result.scene.parts[0].transform + 16, before);
+    CHECK(cad::applyModifiers(baked, 1).empty());
+    result = build1(baked);
+    CHECK(result.ok());
+    bool same = true;
+    for (int k = 0; k < 16; ++k)
+        same = same && std::abs(before[k] - result.scene.parts[0].transform[k]) < 1e-4;
+    CHECK(same);
 }
 
 void testApplyModifiers() {
@@ -850,13 +994,132 @@ void testRemoveConnect() {
     result = run("connect", cad::SelectionKind::Vertex, {4, 5});
     CHECK(!result.ok());
     result = run("connect", cad::SelectionKind::Vertex, {0, 6});
+    CHECK(result.ok() && result.scene.parts[0].mesh.looseEdges == std::vector<uint32_t>({0, 6}) &&
+          result.scene.parts[0].mesh.faceSizes.size() == 6);
+    CHECK(cad::uniqueEdges(result.scene.parts[0].mesh).size() == 13);
+    result = run("connect", cad::SelectionKind::Vertex, {0, 6, 0});
+    CHECK(!result.ok());
+
+    {
+        cad::Document doc;
+        cad::Block cube = cad::makeBlock("cube");
+        cube.modifiers = {selectionModifier("connect", cad::SelectionKind::Vertex, {0, 6}, {}),
+                          selectionModifier("create_face", cad::SelectionKind::Vertex, {0, 6, 5}, {0.0})};
+        doc.blocks.push_back(cube);
+        auto built = cad::build(doc);
+        CHECK(built.ok() && built.scene.parts[0].mesh.faceSizes.size() == 7 &&
+              built.scene.parts[0].mesh.looseEdges.empty());
+        doc.blocks[0].modifiers[1] = selectionModifier("remove", cad::SelectionKind::Edge, {12}, {});
+        built = cad::build(doc);
+        CHECK(built.ok() && built.scene.parts[0].mesh.looseEdges.empty() &&
+              built.scene.parts[0].mesh.faceSizes.size() == 6);
+        doc.blocks[0].modifiers[1] = selectionModifier("remove", cad::SelectionKind::Vertex, {0}, {});
+        built = cad::build(doc);
+        CHECK(built.ok() && built.scene.parts[0].mesh.looseEdges.empty());
+        cad::Block baked = cube;
+        baked.modifiers.pop_back();
+        CHECK(cad::applyModifiers(baked, 1).empty() && baked.type == "mesh" &&
+              baked.mesh->looseEdges == std::vector<uint32_t>({0, 6}));
+    }
+}
+
+void testReduce() {
+    auto run = [](double sides, double angle) {
+        cad::Modifier sub = cad::makeModifier("subdivision");
+        sub.values[0] = 2;
+        sub.values[1] = 1;
+        cad::Modifier reduce = cad::makeModifier("reduce");
+        reduce.values[0] = angle;
+        reduce.values[1] = sides;
+        return buildCube({sub, reduce});
+    };
+    const auto plain = buildCube({});
+    const double volume = signedVolume(plain.scene.parts[0].mesh);
+    auto result = run(4, 1);
+    CHECK(result.ok());
+    const cad::Mesh& cube = result.scene.parts[0].mesh;
+    CHECK(cube.faceSizes.size() == 6 && cube.positions.size() == 24 && indicesValid(cube));
+    CHECK(std::abs(signedVolume(cube) - volume) < 1e-3 * std::abs(volume) && watertight(cube));
+
+    result = run(3, 1);
+    CHECK(result.ok() && result.scene.parts[0].mesh.faceSizes.size() == 96);
+
+    cad::Block cylinder = cad::makeBlock("cylinder");
+    const auto before = cad::build([&] {
+        cad::Document d;
+        d.blocks.push_back(cylinder);
+        return d;
+    }());
+    cylinder.modifiers = {cad::makeModifier("reduce")};
+    cad::Document doc;
+    doc.blocks.push_back(cylinder);
+    const auto after = cad::build(doc);
+    CHECK(after.ok() && indicesValid(after.scene.parts[0].mesh) && watertight(after.scene.parts[0].mesh));
+    CHECK(std::abs(signedVolume(after.scene.parts[0].mesh) - signedVolume(before.scene.parts[0].mesh)) <
+          1e-4 * std::abs(signedVolume(before.scene.parts[0].mesh)));
+}
+
+void testCreateFace() {
+    auto run = [](std::vector<int> indices, double flip) {
+        cad::Document doc;
+        cad::Block cube = cad::makeBlock("cube");
+        cube.modifiers = {selectionModifier("create_face", cad::SelectionKind::Vertex, std::move(indices), {flip})};
+        doc.blocks.push_back(cube);
+        return cad::build(doc);
+    };
+    auto result = run({0, 4, 6}, 0.0);
+    CHECK(result.ok() && result.scene.parts[0].mesh.faceSizes.size() == 7 &&
+          result.scene.parts[0].mesh.faceSizes.back() == 3);
+    result = run({0, 4, 6, 2}, 1.0);
+    CHECK(result.ok() && result.scene.parts[0].mesh.faceSizes.size() == 7 &&
+          result.scene.parts[0].mesh.faceSizes.back() == 4);
+    result = run({0, 4}, 0.0);
+    CHECK(result.ok() && result.scene.parts[0].mesh.faceSizes.size() == 6);
+    result = run({0, 4, 6, 4}, 0.0);
     CHECK(!result.ok());
 }
 
+void testLooseEdgesCarried() {
+    cad::Block cube = cad::makeBlock("cube");
+    cad::Modifier connect = cad::makeModifier("connect");
+    connect.selection.kind = cad::SelectionKind::Vertex;
+    connect.selection.indices = {0, 6};
+    cube.modifiers.push_back(connect);
+    CHECK(cad::applyModifiers(cube, 1).empty());
+
+    cad::Document doc;
+    doc.blocks.push_back(cube);
+    doc.blocks[0].modifiers.push_back(cad::makeModifier("subdivision"));
+    auto result = cad::build(doc);
+    CHECK(result.ok() && result.scene.parts[0].mesh.looseEdges.size() == 4);
+    for (const uint32_t index : result.scene.parts[0].mesh.looseEdges)
+        CHECK(index < result.scene.parts[0].mesh.positions.size() / 3);
+
+    doc.blocks[0].modifiers = {cad::makeModifier("mirror")};
+    doc.blocks[0].modifiers[0].values = {1, 0, 0, 20, 0, 0};
+    result = cad::build(doc);
+    CHECK(result.ok() && result.scene.parts[0].mesh.looseEdges.size() == 4 &&
+          result.scene.parts[0].mesh.looseEdges[2] == 8 + cube.mesh->looseEdges[0]);
+
+    std::string obj, mtl;
+    cad::writeObj(result.scene, obj, mtl, "", true);
+    CHECK(obj.find("\nl ") != std::string::npos);
+    cad::ObjImport imported;
+    std::string error;
+    CHECK(cad::parseObj(obj, imported, error) && imported.objects.size() == 1 &&
+          imported.objects[0].mesh.looseEdges.size() == 4);
+}
+
 int main() {
+    testLooseEdgesCarried();
+    testCreateFace();
+    testReduce();
+    testPivot();
     testRemoveConnect();
     testMergeVertices();
     testApplyModifiers();
+    testPivotKeepsMesh();
+    testBoneBinding();
     testBake();
     testRegistry();
     testDefaultsBuild();
