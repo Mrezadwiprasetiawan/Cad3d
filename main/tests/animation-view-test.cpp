@@ -1,4 +1,5 @@
 #include <app/AnimationView.h>
+#include <app/Evaluator.h>
 #include <app/GeometryView.h>
 #include <app/HistorySettings.h>
 #include <app/Language.h>
@@ -14,10 +15,13 @@
 #include <ui/TabMenuBar.h>
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QMouseEvent>
 #include <QTemporaryDir>
 #include <QToolButton>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 
@@ -227,6 +231,60 @@ void testBinding() {
     CHECK(geometry.document().blocks[0].bone == bone && geometry.animation().bones.size() == 1);
 }
 
+void waitEvaluated(app::MainSession& session) {
+    QElapsedTimer timer;
+    timer.start();
+    QCoreApplication::processEvents();
+    while (timer.elapsed() < 4000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        if (!session.evaluator()->isBusy() && timer.elapsed() > 600)
+            break;
+    }
+}
+
+void testBoundMeshMoves() {
+    app::MainSession session;
+    session.setAnimationMode(true);
+    app::AnimationView* view = session.animationView();
+    const int bone = view->addBone(false);
+    QCoreApplication::processEvents();
+    view->setFrame(0);
+    CHECK(view->addKey());
+    view->setFrame(10);
+    auto* rotZ = view->findChild<ui::NumberField*>(QStringLiteral("poseRot2"));
+    CHECK(rotZ != nullptr);
+    if (rotZ)
+        typeValue(rotZ, QStringLiteral("90"));
+
+    session.setAnimationMode(false);
+    auto* choice = session.geometryView()->findChild<ui::ChoiceField*>(QStringLiteral("boneBinding"));
+    CHECK(choice != nullptr);
+    if (choice)
+        emit choice->indexChanged(1);
+    CHECK(session.geometryView()->document().blocks[0].bone == bone);
+    waitEvaluated(session);
+    CHECK(session.viewport()->scene().parts.size() == 1);
+    CHECK(session.viewport()->scene().parts[0].bone == bone);
+
+    const std::array<float, 16> rest = [&] {
+        std::array<float, 16> r;
+        std::copy(std::begin(session.viewport()->scene().parts[0].transform),
+                  std::end(session.viewport()->scene().parts[0].transform), r.begin());
+        return r;
+    }();
+    session.setAnimationMode(true);
+    view->setFrame(10);
+    const float* now = session.viewport()->scene().parts[0].transform;
+    bool differs = false;
+    for (int k = 0; k < 16; ++k)
+        differs = differs || std::fabs(now[k] - rest[static_cast<std::size_t>(k)]) > 1e-4f;
+    CHECK(differs);
+    view->setFrame(0);
+    const float* start = session.viewport()->scene().parts[0].transform;
+    for (int k = 0; k < 16; ++k)
+        CHECK(std::fabs(start[k] - rest[static_cast<std::size_t>(k)]) < 1e-4f);
+}
+
 void testMainSessionMode() {
     app::MainSession session;
     CHECK(session.tabs()->tabCount() == 3);
@@ -275,6 +333,7 @@ int main(int argc, char** argv) {
     testTimeControls();
     testProjectRoundtrip();
     testBinding();
+    testBoundMeshMoves();
     testMainSessionMode();
     if (failures == 0)
         std::puts("animation-view-test: ok");

@@ -45,6 +45,7 @@ public:
     void setPose(std::vector<cad::PoseBone> bones, int selected);
     // Pemindahan pose per id bone (matriks column-major, istirahat -> pose) untuk part yang terikat bone.
     void setBoneTransforms(std::map<int, std::array<double, 16>> transforms);
+    const cad::Scene& scene() const { return scene_; }
     void setPickMode(bool on);
     bool pickMode() const { return pickMode_; }
     const QMatrix4x4& viewProjection() const { return viewProjection_; }

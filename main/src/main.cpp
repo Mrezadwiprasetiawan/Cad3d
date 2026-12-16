@@ -10,6 +10,7 @@
 #include <app/Viewport.h>
 
 #include <ui/ChoiceField.h>
+#include <ui/NumberField.h>
 #include <ui/SessionHost.h>
 #include <ui/TabMenuBar.h>
 #include <ui/Theme.h>
@@ -266,7 +267,37 @@ void captureScreens(ui::SessionHost& host, app::MainSession* session, const QStr
     QTimer::singleShot(17100, &host, [save] { save(QStringLiteral("main-animation.png")); });
     QTimer::singleShot(17200, &host, [session] { session->setAnimationMode(false); });
     QTimer::singleShot(17700, &host, [save] { save(QStringLiteral("main-animation-back.png")); });
-    QTimer::singleShot(18300, &host, [] { QCoreApplication::exit(0); });
+    QTimer::singleShot(18300, &host, [session] {
+        cad::Document doc;
+        doc.blocks.push_back(cad::makeBlock("cube"));
+        session->geometryView()->setDocument(doc);
+        session->setAnimationMode(true);
+        app::AnimationView* view = session->animationView();
+        view->addBone(false);
+        view->setFrame(0);
+        view->addKey();
+        view->setFrame(20);
+    });
+    QTimer::singleShot(18500, &host, [session] {
+        if (auto* field = session->animationView()->findChild<ui::NumberField*>(QStringLiteral("poseRot2"))) {
+            field->setFocus();
+            field->setText(QStringLiteral("80"));
+            emit field->textEdited(QStringLiteral("80"));
+        }
+    });
+    QTimer::singleShot(18700, &host, [session] { session->setAnimationMode(false); });
+    QTimer::singleShot(18900, &host, [session] {
+        if (auto* choice = session->geometryView()->findChild<ui::ChoiceField*>(QStringLiteral("boneBinding")))
+            emit choice->indexChanged(1);
+    });
+    QTimer::singleShot(19800, &host, [session] {
+        session->setAnimationMode(true);
+        session->animationView()->setFrame(20);
+    });
+    QTimer::singleShot(20400, &host, [save] { save(QStringLiteral("main-bind-20.png")); });
+    QTimer::singleShot(20500, &host, [session] { session->animationView()->setFrame(0); });
+    QTimer::singleShot(21000, &host, [save] { save(QStringLiteral("main-bind-0.png")); });
+    QTimer::singleShot(21500, &host, [] { QCoreApplication::exit(0); });
 }
 
 }  // namespace
