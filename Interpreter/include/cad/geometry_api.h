@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cad/animation.h>
+#include <cad/stage.h>
 
 #include <atomic>
 #include <cstdint>
@@ -66,12 +67,36 @@ struct SelectionInfo {
     bool error = false;
 };
 
+// Pengaruh satu bone (id) pada satu vertex.
+struct Influence {
+    int bone = 0;
+    float weight = 0.0f;
+
+    bool operator==(const Influence&) const = default;
+};
+
+// Skin: vertex block ditarik oleh bone-bone satu armature. Bobot dihitung otomatis dari jarak vertex ke bone
+// (pose istirahat, pangkat `sharpness`); `overrides` menimpa vertex tertentu secara manual. Override tersimpan per
+// indeks vertex dan hanya berlaku bila mesh hasil block punya `vertexCount` vertex yang sama.
+struct SkinVertex {
+    int vertex = 0;
+    std::vector<Influence> weights;
+};
+
+struct Skin {
+    int armature = 0;  // 0 = block tidak di-skin
+    double sharpness = 3.0;
+    int vertexCount = 0;
+    std::vector<SkinVertex> overrides;  // terurut menurut vertex, vertex unik
+};
+
 struct Part {
     std::string name;
     Mesh mesh;
     Color color;
     int block = -1;
     int bone = 0;
+    Skin skin;
     std::vector<Highlight> highlights;
 
     float pivot[3] = {0, 0, 0};
@@ -137,7 +162,8 @@ struct Block {
     std::vector<Modifier> modifiers;
     std::vector<MergeRef> merges;
     std::vector<Block> children;
-    int bone = 0;
+    int bone = 0;  // pengikatan kaku ke satu bone; saling lepas dengan `skin.armature`
+    Skin skin;
     bool collapsed = false;
 };
 
@@ -150,6 +176,7 @@ struct Document {
     std::vector<Block> blocks;
     std::vector<LibraryMesh> library;
     Animation animation;
+    Stage stage;
 };
 
 EvalResult build(const Document& document, const EvalOptions& options = {});

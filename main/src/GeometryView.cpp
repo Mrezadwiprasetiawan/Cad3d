@@ -11,6 +11,8 @@
 #include <cad/blocks.h>
 
 #include <algorithm>
+#include <cad/skin.h>
+#include <set>
 #include <cmath>
 #include <functional>
 
@@ -125,6 +127,7 @@ void GeometryView::setDocument(cad::Document document) {
     if (merged)
         emit libraryModified();
     emit animationChanged();
+    emit stageChanged();
     emit changed();
 }
 
@@ -146,7 +149,7 @@ void GeometryView::trimHistory() {
         redo_.pop_front();
 }
 
-void GeometryView::commit(const QString& coalesceKey, bool geometry) {
+void GeometryView::commit(const QString& coalesceKey, bool geometry, bool stage) {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const bool merge = !coalesceKey.isEmpty() && coalesceKey == lastKey_ && now - lastCommitMs_ < 1000 && !undo_.empty();
     if (!merge && HistorySettings::instance().length() > 0) {
@@ -159,6 +162,8 @@ void GeometryView::commit(const QString& coalesceKey, bool geometry) {
     lastCommitMs_ = now;
     if (geometry)
         emit changed();
+    else if (stage)
+        emit stageChanged();
     else
         emit animationChanged();
 }
@@ -166,21 +171,31 @@ void GeometryView::commit(const QString& coalesceKey, bool geometry) {
 QString GeometryView::boneSignature() const {
     QString signature;
     for (const cad::Bone& bone : document_.animation.bones)
-        signature += QStringLiteral("%1:%2;").arg(bone.id).arg(QString::fromStdString(bone.name));
+        signature += QStringLiteral("%1:%2:%3;").arg(bone.id).arg(bone.armature).arg(QString::fromStdString(bone.name));
+    for (const cad::Armature& armature : document_.animation.armatures)
+        signature += QStringLiteral("a%1:%2;").arg(armature.id).arg(QString::fromStdString(armature.name));
     return signature;
 }
 
 void GeometryView::setAnimation(cad::Animation animation, const QString& coalesceKey) {
     document_.animation = std::move(animation);
     const bool blocksChanged = cad::dropMissingBones(document_);
+    const bool stageBones = cad::dropMissingStageBones(document_.stage, document_.animation);
     const QString signature = boneSignature();
     const bool listChanged = signature != boneSignature_;
     boneSignature_ = signature;
     commit(coalesceKey, blocksChanged);
     if (blocksChanged)
         emit animationChanged();
+    if (stageBones)
+        emit stageChanged();
     if (listChanged)
         QTimer::singleShot(0, this, [this] { rebuildCards(); });
+}
+
+void GeometryView::setStage(cad::Stage stage, const QString& coalesceKey) {
+    document_.stage = std::move(stage);
+    commit(coalesceKey, false, true);
 }
 
 void GeometryView::restore(cad::Document document) {
@@ -195,6 +210,7 @@ void GeometryView::restore(cad::Document document) {
     rebuildCards();
     emit libraryChanged();
     emit animationChanged();
+    emit stageChanged();
     emit changed();
 }
 
@@ -563,10 +579,7 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
         std::vector<BlockCard::MergeTarget> targets;
         for (const auto& [id, label] : mergeTargets(block.id))
             targets.push_back({id, label});
-        std::vector<BlockCard::MergeTarget> bones;
-        for (const cad::Bone& bone : document_.animation.bones)
-            bones.push_back({bone.id, QString::fromStdString(bone.name)});
-        auto* card = new BlockCard(*type, block, ++number, document_.library, targets, bones);
+        auto* card = new BlockCard(*type, block, ++number, document_.library, targets, &document_.animation);
         node->add(card);
         cardOrder_.push_back(card);
 
@@ -594,13 +607,6 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
             commit(QStringLiteral("v:%1:%2").arg(b->id).arg(param));
             if (moved)
                 QTimer::singleShot(0, this, [this] { rebuildCards(); });
-        });
-        connect(card, &BlockCard::boneChanged, this, [this, here](int boneId) {
-            cad::Block* b = blockAt(here);
-            if (!b || b->bone == boneId)
-                return;
-            b->bone = boneId;
-            commit();
         });
         connect(card, &BlockCard::nameEdited, this, [this, here](const QString& name) {
             if (cad::Block* b = blockAt(here)) {
@@ -766,6 +772,19 @@ void GeometryView::buildLevel(ui::View* container, std::vector<cad::Block>& bloc
                 commit();
             });
         });
+        connect(card, &BlockCard::modifierSelectionCleared, this, [this, here](int modifier) {
+            QTimer::singleShot(0, this, [this, here, modifier] {
+                cad::Block* b = blockAt(here);
+                if (!b || modifier < 0 || modifier >= static_cast<int>(b->modifiers.size()))
+                    return;
+                auto& indices = b->modifiers[static_cast<std::size_t>(modifier)].selection.indices;
+                if (indices.empty())
+                    return;
+                indices.clear();
+                rebuildCards();
+                commit();
+            });
+        });
         connect(card, &BlockCard::modifierElementStepped, this,
                 [this, here](int modifier, int element, int delta) { stepElement(here, modifier, element, delta); });
         connect(card, &BlockCard::removeRequested, this,
@@ -878,6 +897,99 @@ bool GeometryView::togglePickedElement(int element) {
         indices.push_back(element);
     else
         indices.erase(found);
+    rebuildCards();
+    commit();
+    return true;
+}
+
+bool GeometryView::setBlockRigid(int order, int bone) {
+    cad::Block* b = blockByPreorder(order);
+    if (!b || (bone != 0 && !cad::findBone(document_.animation, bone)))
+        return false;
+    if (b->bone == bone && b->skin.armature == 0)
+        return false;
+    b->bone = bone;
+    b->skin = cad::Skin{};
+    rebuildCards();
+    commit();
+    emit bindingsChanged();
+    return true;
+}
+
+bool GeometryView::setBlockSkin(int order, int armature) {
+    cad::Block* b = blockByPreorder(order);
+    if (!b || (armature != 0 && !cad::findArmature(document_.animation, armature)))
+        return false;
+    if (b->skin.armature == armature && b->bone == 0)
+        return false;
+    b->bone = 0;
+    if (b->skin.armature != armature)
+        b->skin = cad::Skin{};
+    b->skin.armature = armature;
+    rebuildCards();
+    commit();
+    emit bindingsChanged();
+    return true;
+}
+
+bool GeometryView::setSkinSharpness(int order, double sharpness) {
+    cad::Block* b = blockByPreorder(order);
+    if (!b || b->skin.armature == 0 || !std::isfinite(sharpness))
+        return false;
+    b->skin.sharpness = std::clamp(sharpness, cad::kMinSharpness, cad::kMaxSharpness);
+    commit(QStringLiteral("sharp:%1").arg(b->id));
+    return true;
+}
+
+bool GeometryView::setSkinOverrides(int order, int vertexCount, const std::map<int, std::vector<cad::Influence>>& changes) {
+    cad::Block* b = blockByPreorder(order);
+    if (!b || b->skin.armature == 0 || changes.empty())
+        return false;
+    for (const auto& [vertex, weights] : changes)
+        cad::setSkinOverride(b->skin, vertexCount, vertex, weights);
+    rebuildCards();
+    commit();
+    emit bindingsChanged();
+    return true;
+}
+
+bool GeometryView::clearSkinOverrides(int order) {
+    cad::Block* b = blockByPreorder(order);
+    if (!b || b->skin.overrides.empty())
+        return false;
+    b->skin.overrides.clear();
+    rebuildCards();
+    commit();
+    emit bindingsChanged();
+    return true;
+}
+
+bool GeometryView::applyPickedElements(const std::vector<int>& elements, bool subtract) {
+    int block = 0, modifier = 0;
+    cad::SelectionKind kind;
+    if (elements.empty() || !pickTarget(block, modifier, kind))
+        return false;
+    cad::Block* b = blockByPreorder(block);
+    if (!b)
+        return false;
+    auto& indices = b->modifiers[static_cast<std::size_t>(modifier)].selection.indices;
+    bool changed = false;
+    if (subtract) {
+        const std::set<int> drop(elements.begin(), elements.end());
+        const auto end = std::remove_if(indices.begin(), indices.end(), [&](int e) { return drop.count(e) > 0; });
+        changed = end != indices.end();
+        indices.erase(end, indices.end());
+    } else {
+        std::set<int> have(indices.begin(), indices.end());
+        for (int element : elements) {
+            if (element >= 0 && have.insert(element).second) {
+                indices.push_back(element);
+                changed = true;
+            }
+        }
+    }
+    if (!changed)
+        return false;
     rebuildCards();
     commit();
     return true;

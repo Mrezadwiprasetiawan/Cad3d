@@ -5,6 +5,9 @@
 #include <app/Language.h>
 #include <app/TimelineBar.h>
 
+#include <cad/blocks.h>
+#include <cad/skin.h>
+
 #include <ui/ChoiceField.h>
 #include <ui/FontStyle.h>
 #include <ui/NumberField.h>
@@ -92,11 +95,13 @@ AnimationView::AnimationView(GeometryView* source, QWidget* parent)
     auto* toolRow = emplace<ui::View>(Orientation::Horizontal);
     toolRow->setPadding(0);
     toolRow->setSpacing(4);
+    addArmature_ = new QToolButton;
+    addArmature_->setObjectName(QStringLiteral("addArmature"));
     addRoot_ = new QToolButton;
     addRoot_->setObjectName(QStringLiteral("addRoot"));
     addChild_ = new QToolButton;
     addChild_->setObjectName(QStringLiteral("addChildBone"));
-    for (QToolButton* button : {addRoot_, addChild_}) {
+    for (QToolButton* button : {addArmature_, addRoot_, addChild_}) {
         button->setToolButtonStyle(Qt::ToolButtonTextOnly);
         button->setCursor(Qt::PointingHandCursor);
         toolRow->add(button);
@@ -125,6 +130,7 @@ AnimationView::AnimationView(GeometryView* source, QWidget* parent)
     });
     connect(prevKeyButton_, &QToolButton::clicked, this, [this] { jumpKey(-1); });
     connect(nextKeyButton_, &QToolButton::clicked, this, [this] { jumpKey(1); });
+    connect(addArmature_, &QToolButton::clicked, this, [this] { addArmature(); });
     connect(addRoot_, &QToolButton::clicked, this, [this] { addBone(false); });
     connect(addChild_, &QToolButton::clicked, this, [this] { addBone(true); });
     connect(timeline_, &TimelineBar::frameRequested, this, [this](int frame) {
@@ -184,6 +190,7 @@ void AnimationView::retranslate() {
     firstButton_->setToolTip(translate("anim.first.tooltip"));
     prevKeyButton_->setToolTip(translate("anim.prevKey.tooltip"));
     nextKeyButton_->setToolTip(translate("anim.nextKey.tooltip"));
+    addArmature_->setText(translate("anim.addArmature"));
     addRoot_->setText(translate("anim.addRoot"));
     addChild_->setText(translate("anim.addChild"));
 }
@@ -328,10 +335,48 @@ void AnimationView::selectBone(int id) {
     scheduleRebuild();
     updatePose();
     updateTimeline();
+    if (weightBlock_ >= 0)
+        emit weightViewChanged();
+}
+
+int AnimationView::addArmature() {
+    if (static_cast<int>(animation().armatures.size()) >= cad::kMaxArmatures ||
+        static_cast<int>(animation().bones.size()) >= cad::kMaxBones) {
+        setStatus(translate("anim.status.tooMany"), true);
+        return 0;
+    }
+    int created = 0;
+    edit([&](cad::Animation& a) { created = cad::addArmature(a); }, {});
+    if (created == 0)
+        return 0;
+    for (const cad::Bone& bone : animation().bones)
+        if (bone.armature == created)
+            selected_ = bone.id;
+    scheduleRebuild();
+    updatePose();
+    updateTimeline();
+    setStatus(translate("anim.status.armatureAdded", {QString::number(created)}), false);
+    return created;
+}
+
+bool AnimationView::removeArmature(int id) {
+    if (!cad::findArmature(animation(), id))
+        return false;
+    edit([id](cad::Animation& a) { cad::removeArmature(a, id); }, {});
+    if (!cad::findBone(animation(), selected_))
+        selected_ = 0;
+    scheduleRebuild();
+    updatePose();
+    updateTimeline();
+    return true;
 }
 
 int AnimationView::addBone(bool asChild) {
     const int parent = asChild ? selected_ : 0;
+    int armature = 0;
+    if (!asChild)
+        if (const cad::Bone* current = cad::findBone(animation(), selected_))
+            armature = current->armature;
     if (asChild && parent == 0) {
         setStatus(translate("anim.status.noBone"), true);
         return 0;
@@ -341,7 +386,7 @@ int AnimationView::addBone(bool asChild) {
         return 0;
     }
     int created = 0;
-    edit([&](cad::Animation& a) { created = cad::addBone(a, parent); }, {});
+    edit([&](cad::Animation& a) { created = cad::addBone(a, parent, armature); }, {});
     if (created == 0)
         return 0;
     selected_ = created;
@@ -469,20 +514,25 @@ void AnimationView::rebuild() {
     fresh->setSpacing(4);
 
     const cad::Animation& a = animation();
-    if (a.bones.empty()) {
+    if (a.bones.empty() && a.armatures.empty()) {
         auto* hint = fresh->emplace<QLabel>(translate("anim.hint"));
         hint->setWordWrap(true);
         muted(hint);
     } else {
-        const auto walk = [&](auto&& self, int parent, int depth) -> void {
-            for (const cad::Bone& bone : a.bones)
-                if (bone.parent == parent) {
-                    addBoneCard(fresh, bone, depth);
-                    self(self, bone.id, depth + 1);
-                }
-        };
-        walk(walk, 0, 0);
+        for (const cad::Armature& armature : a.armatures) {
+            addArmatureCard(fresh, armature);
+            const auto walk = [&](auto&& self, int parent, int depth) -> void {
+                for (const cad::Bone& bone : a.bones)
+                    if (bone.parent == parent && (parent != 0 || bone.armature == armature.id)) {
+                        addBoneCard(fresh, bone, depth);
+                        self(self, bone.id, depth + 1);
+                    }
+            };
+            walk(walk, 0, 1);
+        }
     }
+    addBindingSection(fresh);
+    addWeightSection(fresh);
     fresh->addStretch();
 
     QWidget* old = scroll_->takeWidget();
@@ -494,6 +544,352 @@ void AnimationView::rebuild() {
     }
     QTimer::singleShot(0, scroll_, [scroll = scroll_, scrollValue] { scroll->verticalScrollBar()->setValue(scrollValue); });
     refreshPoseFields();
+}
+
+void AnimationView::addArmatureCard(ui::View* parent, const cad::Armature& armature) {
+    const int id = armature.id;
+    auto* header = parent->emplace<ui::View>(Orientation::Horizontal);
+    header->setPadding(0);
+    header->setSpacing(4);
+    auto* caption = header->emplace<QLabel>(translate("anim.armature"));
+    muted(caption);
+    auto* name = new QLineEdit(QString::fromStdString(armature.name));
+    name->setObjectName(QStringLiteral("armatureName"));
+    header->add(name, 1);
+    connect(name, &QLineEdit::textEdited, this, [this, id](const QString& text) {
+        edit([id, text](cad::Animation& a) {
+            if (cad::Armature* armature = cad::findArmature(a, id))
+                armature->name = text.toStdString();
+        }, key("armature", id));
+    });
+    auto* remove = flatButton(QStringLiteral("×"), QStringLiteral("armatureRemove"), translate("anim.armature.remove"));
+    header->add(remove);
+    connect(remove, &QToolButton::clicked, this, [this, id] { QTimer::singleShot(0, this, [this, id] { removeArmature(id); }); });
+}
+
+namespace {
+
+struct BlockEntry {
+    int order;
+    QString label;
+    const cad::Block* block;
+};
+
+void collectBlocks(const std::vector<cad::Block>& blocks, int& order, int depth, std::vector<BlockEntry>& out) {
+    for (const cad::Block& block : blocks) {
+        const cad::BlockType* type = cad::findBlockType(block.type);
+        QString label = !block.name.empty() ? QString::fromStdString(block.name)
+                                            : type ? QString::fromStdString(type->label) : QString::fromStdString(block.type);
+        out.push_back({order, QString(depth * 2, QLatin1Char(' ')) + QStringLiteral("%1 · %2").arg(order + 1).arg(label), &block});
+        ++order;
+        collectBlocks(block.children, order, depth + 1, out);
+    }
+}
+
+}  // namespace
+
+bool AnimationView::bindRigid(int order, int bone) {
+    const bool changed = source_->setBlockRigid(order, bone);
+    if (changed) {
+        if (weightBlock_ == order)
+            setWeightBlock(-1);
+        scheduleRebuild();
+    }
+    return changed;
+}
+
+bool AnimationView::bindSkin(int order, int armature) {
+    const bool changed = source_->setBlockSkin(order, armature);
+    if (changed) {
+        if (armature == 0 && weightBlock_ == order)
+            setWeightBlock(-1);
+        scheduleRebuild();
+    }
+    return changed;
+}
+
+void AnimationView::addBindingSection(ui::View* parent) {
+    std::vector<BlockEntry> blocks;
+    int order = 0;
+    collectBlocks(source_->document().blocks, order, 0, blocks);
+    if (blocks.empty() || animation().armatures.empty())
+        return;
+    const cad::Animation& a = animation();
+    auto* caption = parent->emplace<QLabel>(translate("anim.binding"));
+    caption->setObjectName(QStringLiteral("bindingCaption"));
+    muted(caption);
+    auto* hint = parent->emplace<QLabel>(translate("anim.binding.hint"));
+    hint->setWordWrap(true);
+    muted(hint);
+
+    for (const BlockEntry& entry : blocks) {
+        const int blockOrder = entry.order;
+        const cad::Block& block = *entry.block;
+        auto* row = parent->emplace<ui::View>(Orientation::Horizontal);
+        row->setPadding(0);
+        row->setSpacing(4);
+        auto* label = row->emplace<QLabel>(entry.label);
+        label->setMinimumWidth(fontMetrics().horizontalAdvance(QLatin1Char('M')) * 10);
+        auto* mode = new ui::ChoiceField;
+        mode->setObjectName(QStringLiteral("bindMode"));
+        mode->setProperty("order", blockOrder);
+        mode->setChoices({translate("anim.binding.none"), translate("anim.binding.rigid"), translate("anim.binding.skin")});
+        const int current = block.skin.armature != 0 ? 2 : block.bone != 0 ? 1 : 0;
+        mode->setIndex(current);
+        row->add(mode, 1);
+
+        ui::ChoiceField* target = nullptr;
+        std::vector<int> ids;
+        if (current != 0) {
+            target = new ui::ChoiceField;
+            target->setObjectName(QStringLiteral("bindTarget"));
+            target->setProperty("order", blockOrder);
+            QStringList names;
+            int selectedIndex = 0;
+            if (current == 1) {
+                for (const cad::Bone& bone : a.bones) {
+                    if (bone.id == block.bone)
+                        selectedIndex = static_cast<int>(ids.size());
+                    ids.push_back(bone.id);
+                    const cad::Armature* armature = cad::findArmature(a, bone.armature);
+                    names << (a.armatures.size() > 1 && armature
+                                  ? QStringLiteral("%1 / %2").arg(QString::fromStdString(armature->name), QString::fromStdString(bone.name))
+                                  : QString::fromStdString(bone.name));
+                }
+            } else {
+                for (const cad::Armature& armature : a.armatures) {
+                    if (armature.id == block.skin.armature)
+                        selectedIndex = static_cast<int>(ids.size());
+                    ids.push_back(armature.id);
+                    names << QString::fromStdString(armature.name);
+                }
+            }
+            target->setChoices(names);
+            target->setIndex(selectedIndex);
+            row->add(target, 1);
+            connect(target, &ui::ChoiceField::indexChanged, this, [this, blockOrder, ids, current](int i) {
+                if (i < 0 || i >= static_cast<int>(ids.size()))
+                    return;
+                QTimer::singleShot(0, this, [this, blockOrder, ids, current, i] {
+                    if (current == 1)
+                        bindRigid(blockOrder, ids[static_cast<std::size_t>(i)]);
+                    else
+                        bindSkin(blockOrder, ids[static_cast<std::size_t>(i)]);
+                });
+            });
+        }
+        connect(mode, &ui::ChoiceField::indexChanged, this, [this, blockOrder, current](int i) {
+            if (i == current)
+                return;
+            QTimer::singleShot(0, this, [this, blockOrder, i] {
+                const cad::Animation& anim = animation();
+                if (i == 0) {
+                    bindRigid(blockOrder, 0);
+                } else if (i == 1) {
+                    if (anim.bones.empty())
+                        setStatus(translate("anim.status.noBones"), true);
+                    else
+                        bindRigid(blockOrder, selected_ != 0 ? selected_ : anim.bones.front().id);
+                } else if (!anim.armatures.empty()) {
+                    const cad::Bone* current = cad::findBone(anim, selected_);
+                    bindSkin(blockOrder, current ? current->armature : anim.armatures.front().id);
+                }
+                scheduleRebuild();
+            });
+        });
+
+        if (current == 2) {
+            auto* extra = parent->emplace<ui::View>(Orientation::Horizontal);
+            extra->setPadding(0);
+            extra->setSpacing(4);
+            extra->addSpacing(16);
+            auto* edit = new QToolButton;
+            edit->setObjectName(QStringLiteral("weightEdit"));
+            edit->setProperty("order", blockOrder);
+            edit->setText(translate("anim.weight.edit"));
+            edit->setToolTip(translate("anim.weight.edit.tooltip"));
+            edit->setCheckable(true);
+            edit->setChecked(weightBlock_ == blockOrder);
+            edit->setCursor(Qt::PointingHandCursor);
+            extra->add(edit);
+            connect(edit, &QToolButton::toggled, this, [this, blockOrder](bool on) {
+                QTimer::singleShot(0, this, [this, blockOrder, on] { setWeightBlock(on ? blockOrder : -1); });
+            });
+            extra->emplace<QLabel>(translate("anim.skin.sharpness"));
+            auto* sharp = new ui::NumberField(ui::NumberField::Kind::Float);
+            sharp->setObjectName(QStringLiteral("skinSharpness"));
+            sharp->setProperty("order", blockOrder);
+            sharp->setRange(cad::kMinSharpness, cad::kMaxSharpness);
+            sharp->setValue(block.skin.sharpness);
+            sharp->setToolTip(translate("anim.skin.sharpness.tooltip"));
+            extra->add(sharp, 1);
+            connect(sharp, &ui::NumberField::valueChanged, this,
+                    [this, blockOrder](double v) { source_->setSkinSharpness(blockOrder, v); });
+            auto* clear = new QToolButton;
+            clear->setObjectName(QStringLiteral("skinClear"));
+            clear->setText(translate("anim.skin.clear"));
+            clear->setToolTip(translate("anim.skin.clear.tooltip"));
+            clear->setEnabled(!block.skin.overrides.empty());
+            clear->setCursor(Qt::PointingHandCursor);
+            extra->add(clear);
+            connect(clear, &QToolButton::clicked, this, [this, blockOrder] {
+                QTimer::singleShot(0, this, [this, blockOrder] {
+                    source_->clearSkinOverrides(blockOrder);
+                    scheduleRebuild();
+                });
+            });
+        }
+    }
+}
+
+void AnimationView::setWeightBlock(int order) {
+    if (order == weightBlock_)
+        return;
+    weightBlock_ = order;
+    weightSelection_.clear();
+    weightInfoText_.clear();
+    scheduleRebuild();
+    emit weightViewChanged();
+}
+
+void AnimationView::toggleWeightVertex(int vertex) {
+    if (weightBlock_ < 0 || vertex < 0)
+        return;
+    if (!weightSelection_.erase(vertex))
+        weightSelection_.insert(vertex);
+    updateWeightLabels();
+    emit weightViewChanged();
+}
+
+void AnimationView::applyWeightSelection(const std::vector<int>& vertices, bool subtract) {
+    if (weightBlock_ < 0)
+        return;
+    for (int v : vertices) {
+        if (subtract)
+            weightSelection_.erase(v);
+        else
+            weightSelection_.insert(v);
+    }
+    updateWeightLabels();
+    emit weightViewChanged();
+}
+
+void AnimationView::clearWeightSelection() {
+    if (weightSelection_.empty())
+        return;
+    weightSelection_.clear();
+    updateWeightLabels();
+    emit weightViewChanged();
+}
+
+void AnimationView::setWeightInfo(const QString& text) {
+    weightInfoText_ = text;
+    if (weightInfo_)
+        weightInfo_->setText(text);
+}
+
+void AnimationView::updateWeightLabels() {
+    if (weightCount_)
+        weightCount_->setText(translate("anim.weight.count", {QString::number(weightSelection_.size())}));
+    const bool usable = !weightSelection_.empty() && cad::findBone(animation(), selected_) != nullptr;
+    if (weightSet_)
+        weightSet_->setEnabled(usable);
+    if (weightReset_)
+        weightReset_->setEnabled(!weightSelection_.empty());
+}
+
+void AnimationView::addWeightSection(ui::View* parent) {
+    weightCount_ = nullptr;
+    weightInfo_ = nullptr;
+    weightSet_ = nullptr;
+    weightReset_ = nullptr;
+    if (weightBlock_ < 0)
+        return;
+    std::vector<BlockEntry> blocks;
+    int order = 0;
+    collectBlocks(source_->document().blocks, order, 0, blocks);
+    const auto it = std::find_if(blocks.begin(), blocks.end(), [&](const BlockEntry& e) { return e.order == weightBlock_; });
+    if (it == blocks.end() || it->block->skin.armature == 0) {
+        weightBlock_ = -1;
+        weightSelection_.clear();
+        QTimer::singleShot(0, this, [this] { emit weightViewChanged(); });
+        return;
+    }
+    auto* box = parent->emplace<ui::View>(Orientation::Vertical);
+    box->setPadding(0);
+    box->setSpacing(4);
+    auto* title = box->emplace<QLabel>(translate("anim.weight.title", {it->label.trimmed()}));
+    title->setObjectName(QStringLiteral("weightTitle"));
+    muted(title);
+    auto* hint = box->emplace<QLabel>(translate("anim.weight.hint"));
+    hint->setWordWrap(true);
+    muted(hint);
+    weightCount_ = box->emplace<QLabel>(QString());
+    weightCount_->setObjectName(QStringLiteral("weightCount"));
+
+    const cad::Bone* bone = cad::findBone(animation(), selected_);
+    auto* boneLabel = box->emplace<QLabel>(bone ? translate("anim.weight.bone", {QString::fromStdString(bone->name)})
+                                                : translate("anim.weight.noBone"));
+    boneLabel->setObjectName(QStringLiteral("weightBone"));
+    boneLabel->setWordWrap(true);
+
+    auto* valueRow = box->emplace<ui::View>(Orientation::Horizontal);
+    valueRow->setPadding(0);
+    valueRow->setSpacing(4);
+    valueRow->emplace<QLabel>(translate("anim.weight.value"));
+    auto* value = new ui::NumberField(ui::NumberField::Kind::Float);
+    value->setObjectName(QStringLiteral("weightValue"));
+    value->setRange(0.0, 1.0);
+    value->setValue(weightValue_);
+    valueRow->add(value, 1);
+    connect(value, &ui::NumberField::valueChanged, this, [this](double v) { weightValue_ = v; });
+
+    auto* buttons = box->emplace<ui::View>(Orientation::Horizontal);
+    buttons->setPadding(0);
+    buttons->setSpacing(4);
+    weightSet_ = new QToolButton;
+    weightSet_->setObjectName(QStringLiteral("weightSet"));
+    weightSet_->setText(translate("anim.weight.set"));
+    weightSet_->setToolTip(translate("anim.weight.set.tooltip"));
+    weightReset_ = new QToolButton;
+    weightReset_->setObjectName(QStringLiteral("weightReset"));
+    weightReset_->setText(translate("anim.weight.reset"));
+    weightReset_->setToolTip(translate("anim.weight.reset.tooltip"));
+    auto* deselect = new QToolButton;
+    deselect->setObjectName(QStringLiteral("weightDeselect"));
+    deselect->setText(translate("anim.weight.deselect"));
+    for (QToolButton* button : {weightSet_, weightReset_, deselect}) {
+        button->setCursor(Qt::PointingHandCursor);
+        buttons->add(button);
+    }
+    buttons->addStretch();
+    connect(weightSet_, &QToolButton::clicked, this, [this] {
+        if (weightBlock_ < 0 || selected_ == 0 || weightSelection_.empty())
+            return;
+        emit weightAssignRequested(weightBlock_, std::vector<int>(weightSelection_.begin(), weightSelection_.end()),
+                                   selected_, weightValue_);
+    });
+    connect(weightReset_, &QToolButton::clicked, this, [this] {
+        if (weightBlock_ < 0 || weightSelection_.empty())
+            return;
+        emit weightResetRequested(weightBlock_, std::vector<int>(weightSelection_.begin(), weightSelection_.end()));
+    });
+    connect(deselect, &QToolButton::clicked, this, [this] { clearWeightSelection(); });
+
+    auto* show = new QCheckBox(translate("anim.weight.show"));
+    show->setObjectName(QStringLiteral("weightShow"));
+    show->setChecked(showWeights_);
+    box->add(show);
+    connect(show, &QCheckBox::toggled, this, [this](bool on) {
+        showWeights_ = on;
+        emit weightViewChanged();
+    });
+
+    weightInfo_ = box->emplace<QLabel>(weightInfoText_);
+    weightInfo_->setObjectName(QStringLiteral("weightInfo"));
+    weightInfo_->setWordWrap(true);
+    muted(weightInfo_);
+    updateWeightLabels();
 }
 
 void AnimationView::addBoneCard(ui::View* parent, const cad::Bone& bone, int depth) {

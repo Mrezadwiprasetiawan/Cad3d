@@ -248,8 +248,11 @@ struct Builder {
         Part part;
         part.name = block.name.empty() ? type->label : block.name;
         part.block = index;
-        const int effectiveBone = block.bone != 0 ? block.bone : inheritedBone;
+        const bool skinned = block.skin.armature != 0;
+        const int effectiveBone = skinned ? 0 : (block.bone != 0 ? block.bone : inheritedBone);
         part.bone = effectiveBone;
+        if (skinned)
+            part.skin = block.skin;
         if (type->usesMesh)
             part.mesh = *block.mesh;
         else

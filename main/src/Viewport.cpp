@@ -1,10 +1,14 @@
 #include <app/Viewport.h>
 
 #include <app/Language.h>
+#include <app/Picking.h>
 
 #include <ui/Theme.h>
 
+#include <QButtonGroup>
+#include <QHBoxLayout>
 #include <QMouseEvent>
+#include <QToolButton>
 #include <QVector2D>
 #include <QWheelEvent>
 #include <QtMath>
@@ -41,13 +45,44 @@ const char* const kMeshFragment = R"(#version 330 core
 in vec3 viewPosition;
 uniform vec4 color;
 uniform float alpha;
+uniform int lightCount;
+uniform vec3 ambient;
+uniform vec4 lightPos[8];
+uniform vec3 lightDir[8];
+uniform vec3 lightColor[8];
+uniform vec4 lightParams[8];
 out vec4 fragColor;
 void main() {
     vec3 n = normalize(cross(dFdx(viewPosition), dFdy(viewPosition)));
-    float key = max(dot(n, normalize(vec3(-0.35, 0.55, 0.75))), 0.0);
-    float fill = max(dot(n, normalize(vec3(0.6, -0.2, 0.5))), 0.0);
-    float light = min(0.30 + 0.60 * key + 0.25 * fill, 1.0);
-    fragColor = vec4(color.rgb * light, alpha);
+    if (lightCount < 0) {
+        float key = max(dot(n, normalize(vec3(-0.35, 0.55, 0.75))), 0.0);
+        float fill = max(dot(n, normalize(vec3(0.6, -0.2, 0.5))), 0.0);
+        float light = min(0.30 + 0.60 * key + 0.25 * fill, 1.0);
+        fragColor = vec4(color.rgb * light, alpha);
+        return;
+    }
+    vec3 sum = ambient;
+    for (int i = 0; i < lightCount; ++i) {
+        float type = lightPos[i].w;
+        vec3 toLight;
+        float attenuation = 1.0;
+        if (type > 0.5 && type < 1.5) {
+            toLight = -lightDir[i];
+        } else {
+            vec3 d = lightPos[i].xyz - viewPosition;
+            float dist = max(length(d), 1e-6);
+            toLight = d / dist;
+            float range = lightParams[i].x;
+            if (range > 0.0) {
+                float f = clamp(1.0 - (dist * dist) / (range * range), 0.0, 1.0);
+                attenuation = f * f;
+            }
+            if (type > 1.5)
+                attenuation *= smoothstep(lightParams[i].y, lightParams[i].z, dot(-toLight, lightDir[i]));
+        }
+        sum += lightColor[i] * max(dot(n, toLight), 0.0) * attenuation;
+    }
+    fragColor = vec4(color.rgb * sum, alpha);
 }
 )";
 
@@ -149,6 +184,42 @@ uniform vec4 color;
 out vec4 fragColor;
 void main() {
     fragColor = color;
+}
+)";
+
+const char* const kBillboardVertex = R"(#version 330 core
+uniform vec2 center;
+uniform vec2 viewport;
+uniform float radius;
+out vec2 corner;
+void main() {
+    vec2 c = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0, (gl_VertexID & 2) == 0 ? -1.0 : 1.0);
+    corner = c;
+    gl_Position = vec4(center + c * radius * 2.0 / viewport, 0.0, 1.0);
+}
+)";
+
+const char* const kBillboardFragment = R"(#version 330 core
+in vec2 corner;
+uniform vec3 color;
+uniform vec3 ring;
+uniform float rays;
+out vec4 fragColor;
+void main() {
+    float d = length(corner);
+    if (d > 1.0)
+        discard;
+    float angle = atan(corner.y, corner.x);
+    float glow = exp(-d * d * 7.0) * 0.55;
+    float core = 1.0 - smoothstep(0.17, 0.23, d);
+    float edge = 1.0 - smoothstep(0.0, 0.05, abs(d - 0.34));
+    float spokes = rays * pow(abs(cos(angle * 4.0)), 24.0) * smoothstep(0.30, 0.42, d) * (1.0 - smoothstep(0.42, 0.96, d));
+    float outline = 1.0 - smoothstep(0.0, 0.035, abs(d - 0.255));
+    vec3 rgb = color * (glow + core + spokes * 0.9);
+    float alpha = clamp(glow + core + spokes * 0.8, 0.0, 1.0);
+    rgb = mix(rgb, ring, max(edge * 0.9, outline * 0.8));
+    alpha = max(alpha, max(edge * 0.9, outline * 0.8));
+    fragColor = vec4(rgb / max(alpha, 1e-4), alpha) ;
 }
 )";
 
@@ -332,6 +403,64 @@ Viewport::Viewport(QWidget* parent) : QOpenGLWidget(parent) {
     overlay_ = new Overlay(this);
     overlay_->setGeometry(rect());
     overlay_->raise();
+
+    toolBar_ = new QWidget(this);
+    toolBar_->setObjectName(QStringLiteral("areaToolBar"));
+    auto* layout = new QHBoxLayout(toolBar_);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(2);
+    auto* group = new QButtonGroup(toolBar_);
+    const char* names[] = {"toolClick", "toolBox", "toolLasso"};
+    for (int i = 0; i < 3; ++i) {
+        toolButtons_[i] = new QToolButton(toolBar_);
+        toolButtons_[i]->setObjectName(QString::fromLatin1(names[i]));
+        toolButtons_[i]->setCheckable(true);
+        toolButtons_[i]->setCursor(Qt::PointingHandCursor);
+        group->addButton(toolButtons_[i], i);
+        layout->addWidget(toolButtons_[i]);
+        connect(toolButtons_[i], &QToolButton::clicked, this, [this, i] { setAreaTool(static_cast<AreaTool>(i)); });
+    }
+    toolButtons_[0]->setChecked(true);
+    toolBar_->hide();
+
+    exitCamera_ = new QToolButton(this);
+    exitCamera_->setObjectName(QStringLiteral("exitCameraView"));
+    exitCamera_->setCursor(Qt::PointingHandCursor);
+    exitCamera_->hide();
+    connect(exitCamera_, &QToolButton::clicked, this, &Viewport::exitCameraViewRequested);
+
+    retranslate();
+    connect(&Language::instance(), &Language::changed, this, &Viewport::retranslate);
+}
+
+void Viewport::retranslate() {
+    toolButtons_[0]->setText(translate("viewport.tool.click"));
+    toolButtons_[0]->setToolTip(translate("viewport.tool.click.tooltip"));
+    toolButtons_[1]->setText(translate("viewport.tool.box"));
+    toolButtons_[1]->setToolTip(translate("viewport.tool.box.tooltip"));
+    toolButtons_[2]->setText(translate("viewport.tool.lasso"));
+    toolButtons_[2]->setToolTip(translate("viewport.tool.lasso.tooltip"));
+    exitCamera_->setText(translate("viewport.exitCamera"));
+    exitCamera_->setToolTip(translate("viewport.exitCamera.tooltip"));
+    toolBar_->adjustSize();
+    exitCamera_->adjustSize();
+}
+
+void Viewport::updateBars() {
+    const bool through = viewingThroughCamera();
+    toolBar_->setVisible(pickMode_ && !through);
+    exitCamera_->setVisible(through);
+    toolBar_->move(8, 8);
+    exitCamera_->move(8, 8);
+    toolBar_->raise();
+    exitCamera_->raise();
+}
+
+void Viewport::setAreaTool(AreaTool tool) {
+    areaTool_ = tool;
+    toolButtons_[static_cast<int>(tool)]->setChecked(true);
+    selecting_ = false;
+    update();
 }
 
 void Viewport::resizeEvent(QResizeEvent* event) {
@@ -392,9 +521,28 @@ void Viewport::setScene(const cad::Scene& scene) {
 }
 
 void Viewport::frameScene() {
-    if (!hasBounds_)
+    QVector3D low = boundsMin_;
+    QVector3D high = boundsMax_;
+    bool any = hasBounds_;
+    if (gizmos_) {
+        const auto include = [&](const std::array<double, 3>& p) {
+            const QVector3D v(static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]));
+            if (!any) {
+                low = high = v;
+                any = true;
+                return;
+            }
+            low = QVector3D(std::min(low.x(), v.x()), std::min(low.y(), v.y()), std::min(low.z(), v.z()));
+            high = QVector3D(std::max(high.x(), v.x()), std::max(high.y(), v.y()), std::max(high.z(), v.z()));
+        };
+        for (const cad::CameraPose& c : stage_.cameras)
+            include({c.world[12], c.world[13], c.world[14]});
+        for (const cad::LightPose& l : stage_.lights)
+            include(l.position);
+    }
+    if (!any)
         return;
-    camera_.frame(boundsMin_, boundsMax_, aspect());
+    camera_.frame(low, high, aspect());
     emit cameraChanged();
     update();
 }
@@ -431,6 +579,9 @@ void Viewport::initializeGL() {
     ok = gridProgram_.addShaderFromSourceCode(QOpenGLShader::Vertex, kGridVertex) && ok;
     ok = gridProgram_.addShaderFromSourceCode(QOpenGLShader::Fragment, kGridFragment) && ok;
     ok = gridProgram_.link() && ok;
+    ok = billboardProgram_.addShaderFromSourceCode(QOpenGLShader::Vertex, kBillboardVertex) && ok;
+    ok = billboardProgram_.addShaderFromSourceCode(QOpenGLShader::Fragment, kBillboardFragment) && ok;
+    ok = billboardProgram_.link() && ok;
     if (!ok) {
         qWarning("Viewport: shader gagal: %s %s %s %s %s", qPrintable(meshProgram_.log()),
                  qPrintable(lineProgram_.log()), qPrintable(gridProgram_.log()),
@@ -453,6 +604,16 @@ void Viewport::initializeGL() {
     gl_.glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
     axisVao_->release();
     axisBuffer_.release();
+
+    gizmoVao_ = std::make_unique<QOpenGLVertexArrayObject>();
+    gizmoVao_->create();
+    gizmoVao_->bind();
+    gizmoBuffer_.create();
+    gizmoBuffer_.bind();
+    gl_.glEnableVertexAttribArray(0);
+    gl_.glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+    gizmoVao_->release();
+    gizmoBuffer_.release();
 }
 
 void Viewport::releaseParts() {
@@ -544,9 +705,8 @@ void Viewport::uploadScene() {
     }
 }
 
-void Viewport::drawGrid(const QMatrix4x4& view, const QMatrix4x4& projection) {
+void Viewport::drawGrid(const QMatrix4x4& view, const QMatrix4x4& projection, const QVector3D& eye, float distance) {
     const ui::Theme& theme = ui::Theme::current();
-    const float distance = camera_.distance();
     const float exponent = std::log10(distance / 5.0f);
     const float base = std::pow(10.0f, std::floor(exponent));
     const float blend = exponent - std::floor(exponent);
@@ -555,7 +715,7 @@ void Viewport::drawGrid(const QMatrix4x4& view, const QMatrix4x4& projection) {
     gridProgram_.bind();
     gridProgram_.setUniformValue("invViewProj", viewProj.inverted());
     gridProgram_.setUniformValue("viewProj", viewProj);
-    gridProgram_.setUniformValue("eye", camera_.eye());
+    gridProgram_.setUniformValue("eye", eye);
     gridProgram_.setUniformValue("cameraDistance", distance);
     gridProgram_.setUniformValue("baseStep", base);
     gridProgram_.setUniformValue("blend", blend);
@@ -585,6 +745,112 @@ void Viewport::drawGrid(const QMatrix4x4& view, const QMatrix4x4& projection) {
     gl_.glDisable(GL_BLEND);
 }
 
+const cad::CameraPose* Viewport::activeCameraPose() const {
+    for (const cad::CameraPose& c : stage_.cameras)
+        if (c.id == activeCamera_)
+            return &c;
+    return nullptr;
+}
+
+bool Viewport::viewingThroughCamera() const {
+    return options_.throughCamera && activeCameraPose() != nullptr;
+}
+
+QRectF Viewport::cameraFrame() const {
+    const cad::CameraPose* camera = activeCameraPose();
+    if (!camera || width() <= 0 || height() <= 0)
+        return QRectF(rect());
+    constexpr double kMargin = 0.92;
+    const double aspect = camera->aspect > 0.0 ? camera->aspect : 1.0;
+    const double frameWidth = std::min<double>(width(), height() * aspect) * kMargin;
+    const double frameHeight = frameWidth / aspect;
+    return QRectF((width() - frameWidth) * 0.5, (height() - frameHeight) * 0.5, frameWidth, frameHeight);
+}
+
+QMatrix4x4 Viewport::currentView() const {
+    if (viewingThroughCamera()) {
+        std::array<float, 16> f;
+        const cad::CameraPose* camera = activeCameraPose();
+        for (std::size_t i = 0; i < 16; ++i)
+            f[i] = static_cast<float>(camera->world[i]);
+        return columnMajor(f.data()).inverted();
+    }
+    return camera_.view();
+}
+
+QMatrix4x4 Viewport::currentProjection() const {
+    if (viewingThroughCamera()) {
+        const cad::CameraPose* camera = activeCameraPose();
+        const QRectF frame = cameraFrame();
+        const double halfTan = std::tan(qDegreesToRadians(camera->fov) * 0.5) * height() / std::max(frame.height(), 1.0);
+        const double fov = qRadiansToDegrees(2.0 * std::atan(halfTan));
+        QMatrix4x4 m;
+        m.perspective(static_cast<float>(fov), aspect(), static_cast<float>(camera->nearClip),
+                      static_cast<float>(camera->farClip));
+        return m;
+    }
+    return camera_.projection(aspect());
+}
+
+void Viewport::setStage(cad::StagePose pose, int activeCamera, int selectedObject, bool gizmos) {
+    stage_ = std::move(pose);
+    activeCamera_ = activeCamera;
+    selectedObject_ = selectedObject;
+    gizmos_ = gizmos;
+    updateBars();
+    update();
+}
+
+void Viewport::setSceneLighting(bool on) {
+    if (sceneLighting_ == on)
+        return;
+    sceneLighting_ = on;
+    update();
+}
+
+void Viewport::setLightUniforms(const QMatrix4x4& view) {
+    if (!sceneLighting_) {
+        meshProgram_.setUniformValue("lightCount", -1);
+        return;
+    }
+    QVector4D positions[cad::kMaxLights];
+    QVector3D directions[cad::kMaxLights];
+    QVector3D colors[cad::kMaxLights];
+    QVector4D params[cad::kMaxLights];
+    int count = 0;
+    for (const cad::LightPose& light : stage_.lights) {
+        if (count >= cad::kMaxLights)
+            break;
+        const QVector3D position = view.map(QVector3D(static_cast<float>(light.position[0]),
+                                                       static_cast<float>(light.position[1]),
+                                                       static_cast<float>(light.position[2])));
+        QVector3D direction = view.mapVector(QVector3D(static_cast<float>(light.direction[0]),
+                                                       static_cast<float>(light.direction[1]),
+                                                       static_cast<float>(light.direction[2])));
+        direction.normalize();
+        const float half = static_cast<float>(qDegreesToRadians(light.spotAngle * 0.5));
+        const float outer = std::cos(half);
+        const float inner = std::max(std::cos(half * static_cast<float>(1.0 - light.spotBlend)), outer + 1e-4f);
+        positions[count] = QVector4D(position, static_cast<float>(static_cast<int>(light.type)));
+        directions[count] = direction;
+        colors[count] = QVector3D(static_cast<float>(light.color[0] * light.intensity),
+                                  static_cast<float>(light.color[1] * light.intensity),
+                                  static_cast<float>(light.color[2] * light.intensity));
+        params[count] = QVector4D(static_cast<float>(light.range), outer, inner, 0.0f);
+        ++count;
+    }
+    meshProgram_.setUniformValue("lightCount", count);
+    meshProgram_.setUniformValue("ambient", QVector3D(static_cast<float>(stage_.ambient[0]),
+                                                      static_cast<float>(stage_.ambient[1]),
+                                                      static_cast<float>(stage_.ambient[2])));
+    if (count > 0) {
+        meshProgram_.setUniformValueArray("lightPos", positions, count);
+        meshProgram_.setUniformValueArray("lightDir", directions, count);
+        meshProgram_.setUniformValueArray("lightColor", colors, count);
+        meshProgram_.setUniformValueArray("lightParams", params, count);
+    }
+}
+
 void Viewport::paintGL() {
     const ui::Theme& theme = ui::Theme::current();
     const QColor bg = theme.viewportBackground;
@@ -607,11 +873,12 @@ void Viewport::paintGL() {
     gl_.glEnable(GL_DEPTH_TEST);
     gl_.glDepthFunc(GL_LEQUAL);
 
-    const QMatrix4x4 view = camera_.view();
-    const QMatrix4x4 projection = camera_.projection(aspect());
+    const QMatrix4x4 view = currentView();
+    const QMatrix4x4 projection = currentProjection();
     viewProjection_ = projection * view;
 
     meshProgram_.bind();
+    setLightUniforms(view);
     meshProgram_.setUniformValue("view", view);
     meshProgram_.setUniformValue("projection", projection);
     meshProgram_.setUniformValue("alpha", options_.xray ? 0.28f : 1.0f);
@@ -704,7 +971,17 @@ void Viewport::paintGL() {
         gl_.glEnable(GL_DEPTH_TEST);
     }
 
-    drawGrid(view, projection);
+    if (viewingThroughCamera()) {
+        const cad::CameraPose* active = activeCameraPose();
+        const QVector3D eye(static_cast<float>(active->world[12]), static_cast<float>(active->world[13]),
+                            static_cast<float>(active->world[14]));
+        drawGrid(view, projection, eye, std::max(eye.length(), 1.0f));
+    } else {
+        drawGrid(view, projection, camera_.eye(), camera_.distance());
+    }
+
+    if (gizmos_ && !viewingThroughCamera())
+        drawLightGizmos(view, projection);
 
     overlay_->update();
 }
@@ -713,6 +990,7 @@ void Viewport::setOptions(const ViewportOptions& options) {
     if (options == options_)
         return;
     options_ = options;
+    updateBars();
     update();
 }
 
@@ -879,20 +1157,265 @@ void Viewport::drawBones(QPainter& painter) {
     }
 }
 
+void Viewport::drawCameraFrame(QPainter& painter) {
+    const cad::CameraPose* camera = activeCameraPose();
+    if (!camera)
+        return;
+    const ui::Theme& theme = ui::Theme::current();
+    const QRectF frame = cameraFrame();
+    QColor shade = theme.viewportBackground;
+    shade.setAlpha(150);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(shade);
+    painter.drawRect(QRectF(0, 0, width(), frame.top()));
+    painter.drawRect(QRectF(0, frame.bottom(), width(), height() - frame.bottom()));
+    painter.drawRect(QRectF(0, frame.top(), frame.left(), frame.height()));
+    painter.drawRect(QRectF(frame.right(), frame.top(), width() - frame.right(), frame.height()));
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(theme.text, 1.5));
+    painter.drawRect(frame);
+    painter.setPen(theme.textMuted);
+    painter.drawText(frame.topLeft() + QPointF(6, 16),
+                     QStringLiteral("FOV %1\u00B0  %2").arg(camera->fov, 0, 'g', 4).arg(QString::number(camera->aspect, 'f', 2)));
+}
+
+void Viewport::drawStageGizmos(QPainter& painter) {
+    const ui::Theme& theme = ui::Theme::current();
+    const QVector3D eye = camera_.eye();
+    const auto project = [this](const QVector3D& world, QPointF& out) {
+        const QVector4D clip = viewProjection_ * QVector4D(world, 1.0f);
+        if (clip.w() <= 1e-6f)
+            return false;
+        out = QPointF((clip.x() / clip.w() * 0.5 + 0.5) * width(), (1.0 - (clip.y() / clip.w() * 0.5 + 0.5)) * height());
+        return true;
+    };
+    const auto segment = [&](const QVector3D& a, const QVector3D& b) {
+        QPointF pa, pb;
+        if (project(a, pa) && project(b, pb))
+            painter.drawLine(pa, pb);
+    };
+
+    painter.setBrush(Qt::NoBrush);
+    for (const cad::CameraPose& camera : stage_.cameras) {
+        std::array<float, 16> f;
+        for (std::size_t i = 0; i < 16; ++i)
+            f[i] = static_cast<float>(camera.world[i]);
+        const QMatrix4x4 world = columnMajor(f.data());
+        const QVector3D origin = world.map(QVector3D(0, 0, 0));
+        const float size = std::max((origin - eye).length() * 0.12f, 1e-3f);
+        const float halfHeight = std::min(static_cast<float>(std::tan(qDegreesToRadians(camera.fov) * 0.5)), 1.5f) * size;
+        const float halfWidth = halfHeight * static_cast<float>(camera.aspect);
+        const QVector3D corners[4] = {world.map(QVector3D(-halfWidth, -halfHeight, -size)),
+                                      world.map(QVector3D(halfWidth, -halfHeight, -size)),
+                                      world.map(QVector3D(halfWidth, halfHeight, -size)),
+                                      world.map(QVector3D(-halfWidth, halfHeight, -size))};
+        const bool selected = camera.id == selectedObject_;
+        const bool active = camera.id == activeCamera_;
+        QColor color = selected ? theme.selection : theme.text;
+        painter.setPen(QPen(color, selected ? 2.2 : 1.4));
+        for (int i = 0; i < 4; ++i) {
+            segment(origin, corners[i]);
+            segment(corners[i], corners[(i + 1) % 4]);
+        }
+        const QVector3D apexTop = world.map(QVector3D(0, halfHeight * 1.5f, -size));
+        segment(corners[2], apexTop);
+        segment(corners[3], apexTop);
+        QPointF at;
+        if (project(origin, at)) {
+            painter.setPen(QPen(Qt::black, 1.5));
+            painter.setBrush(active ? color : theme.surface);
+            painter.drawEllipse(at, 4.5, 4.5);
+            painter.setBrush(Qt::NoBrush);
+        }
+    }
+
+}
+
+void Viewport::drawLightGizmos(const QMatrix4x4& view, const QMatrix4x4& projection) {
+    if (stage_.lights.empty())
+        return;
+    const ui::Theme& theme = ui::Theme::current();
+    const QVector3D eye = camera_.eye();
+    const float dpr = static_cast<float>(devicePixelRatioF());
+    const QVector2D pixels(width() * dpr, height() * dpr);
+    const QMatrix4x4 mvp = projection * view;
+    const auto vec = [](const std::array<double, 3>& v) {
+        return QVector3D(static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2]));
+    };
+    const auto rgb = [](const QColor& c) { return QVector3D(c.redF(), c.greenF(), c.blueF()); };
+
+    struct Body {
+        std::vector<float> triangles;
+        std::vector<float> lines;
+        QVector4D fill;
+        QVector4D stroke;
+    };
+    std::vector<Body> bodies;
+    struct Mark {
+        QVector4D clip;
+        QVector3D color;
+        QVector3D ring;
+        float radius;
+        float rays;
+    };
+    std::vector<Mark> marks;
+
+    for (const cad::LightPose& light : stage_.lights) {
+        const QVector3D position = vec(light.position);
+        const QVector3D direction = vec(light.direction).normalized();
+        const float size = std::max((position - eye).length() * 0.14f, 1e-3f);
+        const bool selected = light.id == selectedObject_;
+        const QVector3D color(static_cast<float>(std::clamp(light.color[0], 0.0, 1.0)),
+                              static_cast<float>(std::clamp(light.color[1], 0.0, 1.0)),
+                              static_cast<float>(std::clamp(light.color[2], 0.0, 1.0)));
+        const QVector3D ring = selected ? rgb(theme.selection) : rgb(theme.text);
+        const QVector3D stroke = selected ? rgb(theme.selection) : color * 0.5f + QVector3D(0.5f, 0.5f, 0.5f);
+
+        QVector3D side = QVector3D::crossProduct(direction, QVector3D(0, 0, 1));
+        if (side.lengthSquared() < 1e-6f)
+            side = QVector3D::crossProduct(direction, QVector3D(0, 1, 0));
+        side.normalize();
+        const QVector3D up = QVector3D::crossProduct(side, direction).normalized();
+
+        const auto push = [](std::vector<float>& out, const QVector3D& p) {
+            out.push_back(p.x());
+            out.push_back(p.y());
+            out.push_back(p.z());
+        };
+
+        Mark mark{mvp * QVector4D(position, 1.0f), color, ring, 11.0f, 0.0f};
+        if (light.type == cad::LightType::Spot) {
+            Body body;
+            body.fill = QVector4D(color, selected ? 0.34f : 0.2f);
+            body.stroke = QVector4D(stroke, 1.0f);
+            const float radius = size * static_cast<float>(std::tan(qDegreesToRadians(std::min(light.spotAngle, 160.0)) * 0.5));
+            const QVector3D center = position + direction * size;
+            constexpr int kSegments = 32;
+            QVector3D previous;
+            for (int i = 0; i <= kSegments; ++i) {
+                const float angle = static_cast<float>(i) * 2.0f * static_cast<float>(M_PI) / kSegments;
+                const QVector3D point = center + (side * std::cos(angle) + up * std::sin(angle)) * radius;
+                if (i > 0) {
+                    push(body.triangles, position);
+                    push(body.triangles, previous);
+                    push(body.triangles, point);
+                    push(body.lines, previous);
+                    push(body.lines, point);
+                }
+                if (i < kSegments && i % 4 == 0) {
+                    push(body.lines, position);
+                    push(body.lines, point);
+                }
+                previous = point;
+            }
+            push(body.lines, position);
+            push(body.lines, center);
+            bodies.push_back(std::move(body));
+            mark.radius = 9.0f;
+        } else if (light.type == cad::LightType::Directional) {
+            Body body;
+            body.fill = QVector4D(color, selected ? 0.55f : 0.4f);
+            body.stroke = QVector4D(stroke, 1.0f);
+            const float length = size * 1.5f;
+            const float head = size * 0.36f;
+            const float headRadius = size * 0.13f;
+            for (int k = 0; k < 3; ++k) {
+                const float a = static_cast<float>(k) * 2.0944f;
+                const QVector3D offset = (side * std::cos(a) + up * std::sin(a)) * size * 0.28f;
+                const QVector3D start = position + offset;
+                const QVector3D tip = start + direction * length;
+                const QVector3D base = tip - direction * head;
+                push(body.lines, start);
+                push(body.lines, base);
+                QVector3D previous;
+                constexpr int kSides = 10;
+                for (int i = 0; i <= kSides; ++i) {
+                    const float t = static_cast<float>(i) * 2.0f * static_cast<float>(M_PI) / kSides;
+                    const QVector3D point = base + (side * std::cos(t) + up * std::sin(t)) * headRadius;
+                    if (i > 0) {
+                        push(body.triangles, tip);
+                        push(body.triangles, previous);
+                        push(body.triangles, point);
+                        push(body.lines, previous);
+                        push(body.lines, point);
+                    }
+                    previous = point;
+                }
+            }
+            bodies.push_back(std::move(body));
+            mark.radius = 9.0f;
+        } else {
+            mark.radius = 26.0f;
+            mark.rays = 1.0f;
+        }
+        marks.push_back(mark);
+    }
+
+    gl_.glEnable(GL_BLEND);
+    gl_.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    gl_.glDepthMask(GL_FALSE);
+    gl_.glEnable(GL_DEPTH_TEST);
+    lineProgram_.bind();
+    lineProgram_.setUniformValue("mvp", mvp);
+    gizmoVao_->bind();
+    gizmoBuffer_.bind();
+    const auto draw = [&](const std::vector<float>& data, GLenum mode, const QVector4D& color) {
+        if (data.empty())
+            return;
+        gizmoBuffer_.allocate(data.data(), static_cast<int>(data.size() * sizeof(float)));
+        lineProgram_.setUniformValue("color", color);
+        gl_.glDrawArrays(mode, 0, static_cast<GLsizei>(data.size() / 3));
+    };
+    for (const Body& body : bodies) {
+        draw(body.triangles, GL_TRIANGLES, body.fill);
+        draw(body.lines, GL_LINES, body.stroke);
+    }
+    gizmoBuffer_.release();
+    gizmoVao_->release();
+    lineProgram_.release();
+
+    gl_.glDisable(GL_DEPTH_TEST);
+    billboardProgram_.bind();
+    billboardProgram_.setUniformValue("viewport", pixels);
+    emptyVao_->bind();
+    for (const Mark& mark : marks) {
+        if (mark.clip.w() <= 1e-6f)
+            continue;
+        billboardProgram_.setUniformValue("center", QVector2D(mark.clip.x() / mark.clip.w(), mark.clip.y() / mark.clip.w()));
+        billboardProgram_.setUniformValue("radius", mark.radius * dpr);
+        billboardProgram_.setUniformValue("color", mark.color);
+        billboardProgram_.setUniformValue("ring", mark.ring);
+        billboardProgram_.setUniformValue("rays", mark.rays);
+        gl_.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+    emptyVao_->release();
+    billboardProgram_.release();
+
+    gl_.glEnable(GL_DEPTH_TEST);
+    gl_.glDepthMask(GL_TRUE);
+    gl_.glDisable(GL_BLEND);
+}
+
 void Viewport::paintOverlay(QPainter& painter) {
     drawSelections(painter);
+    drawWeights(painter);
+    drawAreaSelection(painter);
     drawBones(painter);
     if (options_.origin)
         drawOrigins(painter);
+    if (gizmos_ && !viewingThroughCamera())
+        drawStageGizmos(painter);
+    if (viewingThroughCamera())
+        drawCameraFrame(painter);
     if (options_.axisIndicator)
         drawAxisIndicator(painter);
-    if (options_.cameraScale)
+    if (options_.cameraScale && !viewingThroughCamera())
         drawCameraScale(painter);
 }
 
 void Viewport::drawAxisIndicator(QPainter& painter) {
     const ui::Theme& theme = ui::Theme::current();
-    const QMatrix4x4 view = camera_.view();
+    const QMatrix4x4 view = currentView();
     const QPointF center(width() - 52.0, 52.0);
     const double radius = 32.0;
 
@@ -960,17 +1483,61 @@ void Viewport::drawCameraScale(QPainter& painter) {
                      translate("viewport.distance", {QString::number(camera_.distance(), 'g', 5), QString::number(gridStepFor(camera_.distance()), 'g', 5)}));
 }
 
+int Viewport::stageObjectAt(const QPointF& pixel) const {
+    std::vector<StagePoint> points;
+    for (const cad::CameraPose& c : stage_.cameras)
+        points.push_back({c.id, {c.world[12], c.world[13], c.world[14]}});
+    for (const cad::LightPose& l : stage_.lights)
+        points.push_back({l.id, l.position});
+    return pickStageObject(points, currentProjection() * currentView(), QSizeF(size()), pixel);
+}
+
+QPolygonF Viewport::areaRegion() const {
+    QPolygonF polygon;
+    if (areaPoints_.empty())
+        return polygon;
+    if (areaTool_ == AreaTool::Box) {
+        const QRectF box = QRectF(areaPoints_.front(), areaPoints_.back()).normalized();
+        polygon << box.topLeft() << box.topRight() << box.bottomRight() << box.bottomLeft();
+    } else {
+        for (const QPointF& p : areaPoints_)
+            polygon << p;
+    }
+    return polygon;
+}
+
 void Viewport::mousePressEvent(QMouseEvent* event) {
     lastPos_ = event->position();
     pressPos_ = lastPos_;
     dragged_ = false;
+    selecting_ = false;
+    dragObject_ = 0;
+    if (event->button() == Qt::LeftButton && !viewingThroughCamera() && !(event->modifiers() & Qt::ShiftModifier)) {
+        if (pickMode_ && areaTool_ != AreaTool::Click && !(event->modifiers() & Qt::AltModifier)) {
+            selecting_ = true;
+            areaPoints_.assign(1, lastPos_);
+        } else if (gizmos_) {
+            dragObject_ = stageObjectAt(lastPos_);
+        }
+    }
     event->accept();
 }
 
 void Viewport::mouseReleaseEvent(QMouseEvent* event) {
     const QPointF travel = event->position() - pressPos_;
+    if (selecting_ && dragged_) {
+        selecting_ = false;
+        const QPolygonF region = areaRegion();
+        areaPoints_.clear();
+        update();
+        emit areaSelected(region, event->modifiers() & Qt::ControlModifier);
+        event->accept();
+        return;
+    }
+    selecting_ = false;
+    dragObject_ = 0;
     if (event->button() == Qt::LeftButton && !dragged_ && !(event->modifiers() & Qt::ShiftModifier) &&
-        std::abs(travel.x()) + std::abs(travel.y()) < 4.0)
+        !viewingThroughCamera() && std::abs(travel.x()) + std::abs(travel.y()) < 4.0)
         emit clicked(event->position());
     event->accept();
 }
@@ -985,18 +1552,135 @@ void Viewport::setHighlightFocus(int block, int modifier) {
 
 void Viewport::setPickMode(bool on) {
     pickMode_ = on;
+    selecting_ = false;
     setCursor(on ? Qt::CrossCursor : Qt::ArrowCursor);
+    updateBars();
+}
+
+void Viewport::setWeightOverlay(int part, std::vector<float> weights, std::vector<int> selected) {
+    weightPart_ = part;
+    weightValues_ = std::move(weights);
+    weightSelected_ = std::move(selected);
+    update();
+}
+
+void Viewport::drawWeights(QPainter& painter) {
+    if (weightPart_ < 0 || weightPart_ >= static_cast<int>(scene_.parts.size()) || viewingThroughCamera())
+        return;
+    const cad::Part& part = scene_.parts[static_cast<std::size_t>(weightPart_)];
+    const std::vector<float>& p = part.mesh.positions;
+    const std::size_t count = p.size() / 3;
+    const QMatrix4x4 mvp = currentProjection() * currentView() * columnMajor(part.transform);
+    const QSizeF extent(size());
+    const auto project = [&](std::size_t v, QPointF& out) {
+        const QVector4D clip = mvp * QVector4D(p[v * 3], p[v * 3 + 1], p[v * 3 + 2], 1.0f);
+        if (clip.w() <= 1e-4f)
+            return false;
+        out = QPointF((clip.x() / clip.w() * 0.5 + 0.5) * extent.width(),
+                      (1.0 - (clip.y() / clip.w() * 0.5 + 0.5)) * extent.height());
+        return true;
+    };
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    if (weightValues_.size() == count && count <= 30000) {
+        painter.setPen(Qt::NoPen);
+        for (std::size_t v = 0; v < count; ++v) {
+            const float w = weightValues_[v];
+            if (w < 0.0f)
+                continue;
+            QPointF at;
+            if (!project(v, at))
+                continue;
+            painter.setBrush(QColor::fromHsvF(static_cast<double>((1.0f - std::clamp(w, 0.0f, 1.0f)) * 0.66f), 1.0, 1.0, 0.85));
+            painter.drawEllipse(at, 3.0, 3.0);
+        }
+    }
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(ui::Theme::current().selection, 2.0));
+    for (int v : weightSelected_) {
+        QPointF at;
+        if (v >= 0 && static_cast<std::size_t>(v) < count && project(static_cast<std::size_t>(v), at))
+            painter.drawEllipse(at, 5.5, 5.5);
+    }
+    painter.restore();
+}
+
+void Viewport::drawAreaSelection(QPainter& painter) {
+    if (!selecting_ || !dragged_ || areaPoints_.size() < 2)
+        return;
+    painter.save();
+    const QColor color = ui::Theme::current().selection;
+    QColor fill = color;
+    fill.setAlphaF(0.18);
+    painter.setBrush(fill);
+    QPen pen(color, 1.5, Qt::DashLine);
+    painter.setPen(pen);
+    painter.drawPolygon(areaRegion());
+    painter.restore();
 }
 
 void Viewport::mouseMoveEvent(QMouseEvent* event) {
     const QPointF delta = event->position() - lastPos_;
     lastPos_ = event->position();
     const QPointF travel = event->position() - pressPos_;
+    const bool wasDragged = dragged_;
     if (std::abs(travel.x()) + std::abs(travel.y()) >= 4.0)
         dragged_ = true;
 
     const bool panning = (event->buttons() & (Qt::RightButton | Qt::MiddleButton)) ||
                          ((event->buttons() & Qt::LeftButton) && (event->modifiers() & Qt::ShiftModifier));
+
+    if (viewingThroughCamera()) {
+        if (panning)
+            emit cameraViewNavigated(Navigation::Pan, delta.x(), delta.y());
+        else if (event->buttons() & Qt::LeftButton)
+            emit cameraViewNavigated(Navigation::Orbit, delta.x(), delta.y());
+        return;
+    }
+
+    if (selecting_) {
+        if (dragged_) {
+            if (areaTool_ == AreaTool::Box) {
+                areaPoints_.resize(1);
+                areaPoints_.push_back(event->position());
+            } else {
+                const QPointF last = areaPoints_.back();
+                if (std::hypot(event->position().x() - last.x(), event->position().y() - last.y()) >= 3.0)
+                    areaPoints_.push_back(event->position());
+            }
+            update();
+        }
+        return;
+    }
+
+    if (dragObject_ != 0 && (event->buttons() & Qt::LeftButton)) {
+        if (!dragged_)
+            return;
+        const QPointF step = wasDragged ? delta : travel;
+        const QMatrix4x4 view = currentView();
+        const cad::StagePose& pose = stage_;
+        QVector3D position;
+        bool found = false;
+        for (const cad::CameraPose& c : pose.cameras)
+            if (c.id == dragObject_) {
+                position = QVector3D(static_cast<float>(c.world[12]), static_cast<float>(c.world[13]), static_cast<float>(c.world[14]));
+                found = true;
+            }
+        for (const cad::LightPose& l : pose.lights)
+            if (l.id == dragObject_) {
+                position = QVector3D(static_cast<float>(l.position[0]), static_cast<float>(l.position[1]), static_cast<float>(l.position[2]));
+                found = true;
+            }
+        if (!found)
+            return;
+        const float depth = (currentProjection() * view * QVector4D(position, 1.0f)).w();
+        const float perPixel = 2.0f * depth * std::tan(qDegreesToRadians(camera_.fovY() * 0.5f)) / std::max(1, height());
+        const QVector3D right(view(0, 0), view(0, 1), view(0, 2));
+        const QVector3D up(view(1, 0), view(1, 1), view(1, 2));
+        emit stageObjectDragged(dragObject_, (right * static_cast<float>(step.x()) - up * static_cast<float>(step.y())) * perPixel);
+        return;
+    }
+
     if (panning)
         camera_.pan(static_cast<float>(delta.x()), static_cast<float>(delta.y()),
                     static_cast<float>(height()));
@@ -1010,6 +1694,11 @@ void Viewport::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void Viewport::wheelEvent(QWheelEvent* event) {
+    if (viewingThroughCamera()) {
+        emit cameraViewNavigated(Navigation::Zoom, static_cast<double>(event->angleDelta().y()) / 120.0, 0.0);
+        event->accept();
+        return;
+    }
     camera_.zoom(static_cast<float>(event->angleDelta().y()) / 120.0f);
     emit cameraChanged();
     update();
@@ -1017,7 +1706,8 @@ void Viewport::wheelEvent(QWheelEvent* event) {
 }
 
 void Viewport::mouseDoubleClickEvent(QMouseEvent* event) {
-    frameScene();
+    if (!viewingThroughCamera())
+        frameScene();
     event->accept();
 }
 

@@ -22,6 +22,8 @@ DebugBar::DebugBar(const ViewportOptions& initial, QWidget* parent)
     edges_->setObjectName(QStringLiteral("edges"));
     origin_ = emplace<QCheckBox>(QString());
     origin_->setObjectName(QStringLiteral("origin"));
+    throughCamera_ = emplace<QCheckBox>(QString());
+    throughCamera_->setObjectName(QStringLiteral("throughCamera"));
     addStretch();
 
     axis_->setChecked(initial.axisIndicator);
@@ -30,11 +32,12 @@ DebugBar::DebugBar(const ViewportOptions& initial, QWidget* parent)
     vertices_->setChecked(initial.vertices);
     edges_->setChecked(initial.edges);
     origin_->setChecked(initial.origin);
+    throughCamera_->setChecked(initial.throughCamera);
 
     retranslate();
     connect(&Language::instance(), &Language::changed, this, &DebugBar::retranslate);
 
-    for (QCheckBox* box : {axis_, scale_, xray_, vertices_, edges_, origin_})
+    for (QCheckBox* box : {axis_, scale_, xray_, vertices_, edges_, origin_, throughCamera_})
         connect(box, &QCheckBox::toggled, this, [this] { emit optionsChanged(options()); });
 }
 
@@ -45,6 +48,11 @@ void DebugBar::retranslate() {
     vertices_->setText(translate("debug.vertices"));
     edges_->setText(translate("debug.edges"));
     origin_->setText(translate("debug.origin"));
+    throughCamera_->setText(translate("debug.throughCamera"));
+}
+
+void DebugBar::setThroughCamera(bool on) {
+    throughCamera_->setChecked(on);
 }
 
 ViewportOptions DebugBar::options() const {
@@ -55,6 +63,7 @@ ViewportOptions DebugBar::options() const {
     options.vertices = vertices_->isChecked();
     options.edges = edges_->isChecked();
     options.origin = origin_->isChecked();
+    options.throughCamera = throughCamera_->isChecked();
     return options;
 }
 

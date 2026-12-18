@@ -103,7 +103,7 @@ bool within(const std::array<double, 3>& v, double limit) {
 
 bool isDefaultAnimation(const Animation& animation) {
     const Animation base;
-    return animation.bones.empty() && animation.fps == base.fps && animation.frames == base.frames &&
+    return animation.bones.empty() && animation.armatures.empty() && animation.fps == base.fps && animation.frames == base.frames &&
            animation.loop == base.loop;
 }
 
@@ -141,12 +141,48 @@ bool isDescendant(const Animation& animation, int ancestor, int id) {
     return false;
 }
 
-int addBone(Animation& animation, int parent) {
+Armature* findArmature(Animation& animation, int id) {
+    for (Armature& armature : animation.armatures)
+        if (armature.id == id)
+            return &armature;
+    return nullptr;
+}
+
+const Armature* findArmature(const Animation& animation, int id) {
+    for (const Armature& armature : animation.armatures)
+        if (armature.id == id)
+            return &armature;
+    return nullptr;
+}
+
+namespace {
+
+int createArmature(Animation& animation) {
+    if (static_cast<int>(animation.armatures.size()) >= kMaxArmatures)
+        return 0;
+    int id = 1;
+    for (const Armature& armature : animation.armatures)
+        id = std::max(id, armature.id + 1);
+    animation.armatures.push_back({id, "Armature " + std::to_string(id)});
+    return id;
+}
+
+}  // namespace
+
+int addBone(Animation& animation, int parent, int armature) {
     if (static_cast<int>(animation.bones.size()) >= kMaxBones)
         return 0;
     const Bone* parentBone = parent != 0 ? findBone(animation, parent) : nullptr;
     if (parent != 0 && !parentBone)
         return 0;
+    int owner = parentBone ? parentBone->armature : armature;
+    if (owner != 0 && !findArmature(animation, owner))
+        return 0;
+    if (owner == 0) {
+        owner = animation.armatures.empty() ? createArmature(animation) : animation.armatures.front().id;
+        if (owner == 0)
+            return 0;
+    }
     int id = 1;
     for (const Bone& bone : animation.bones)
         id = std::max(id, bone.id + 1);
@@ -154,12 +190,59 @@ int addBone(Animation& animation, int parent) {
     bone.id = id;
     bone.name = "Bone " + std::to_string(id);
     bone.parent = parent;
+    bone.armature = owner;
     if (parentBone) {
         bone.length = parentBone->length;
         bone.restPosition = {0.0, 0.0, parentBone->length};
     }
     animation.bones.push_back(std::move(bone));
     return id;
+}
+
+int addArmature(Animation& animation) {
+    if (static_cast<int>(animation.bones.size()) >= kMaxBones)
+        return 0;
+    const int id = createArmature(animation);
+    if (id == 0)
+        return 0;
+    addBone(animation, 0, id);
+    return id;
+}
+
+bool removeArmature(Animation& animation, int id) {
+    if (!findArmature(animation, id))
+        return false;
+    std::erase_if(animation.bones, [&](const Bone& bone) { return bone.armature == id; });
+    std::erase_if(animation.armatures, [&](const Armature& armature) { return armature.id == id; });
+    return true;
+}
+
+bool normalizeArmatures(Animation& animation) {
+    bool changed = false;
+    int fallback = animation.armatures.empty() ? 0 : animation.armatures.front().id;
+    for (Bone& bone : animation.bones) {
+        if (bone.armature != 0 || bone.parent != 0)
+            continue;
+        if (fallback == 0)
+            fallback = createArmature(animation);
+        bone.armature = fallback;
+        changed = true;
+    }
+    for (std::size_t pass = 0; pass <= animation.bones.size(); ++pass) {
+        bool progressed = false;
+        for (Bone& bone : animation.bones) {
+            if (bone.armature != 0 || bone.parent == 0)
+                continue;
+            const Bone* parent = findBone(animation, bone.parent);
+            if (parent && parent->armature != 0) {
+                bone.armature = parent->armature;
+                progressed = changed = true;
+            }
+        }
+        if (!progressed)
+            break;
+    }
+    return changed;
 }
 
 bool removeBone(Animation& animation, int id) {
@@ -182,6 +265,13 @@ bool setBoneParent(Animation& animation, int id, int parent) {
     if (parent != 0 && (!findBone(animation, parent) || parent == id || isDescendant(animation, id, parent)))
         return false;
     bone->parent = parent;
+    if (parent != 0) {
+        const int owner = findBone(animation, parent)->armature;
+        bone->armature = owner;
+        for (Bone& other : animation.bones)
+            if (isDescendant(animation, id, other.id))
+                other.armature = owner;
+    }
     return true;
 }
 
@@ -243,6 +333,10 @@ std::vector<PoseBone> evaluate(const Animation& animation, double frame, bool re
 
 std::vector<PoseBone> evaluatePose(const Animation& animation, double frame) {
     return evaluate(animation, frame, false);
+}
+
+std::vector<PoseBone> evaluateRestPose(const Animation& animation) {
+    return evaluate(animation, 0.0, true);
 }
 
 namespace {
@@ -325,6 +419,10 @@ bool invert(const Mat& m, Mat& out) {
 
 }  // namespace
 
+bool invertMatrix(const std::array<double, 16>& m, std::array<double, 16>& out) {
+    return invert(m, out);
+}
+
 std::vector<std::array<double, 16>> boneDeltas(const Animation& animation, double frame) {
     const std::vector<PoseBone> posed = evaluate(animation, frame, false);
     const std::vector<PoseBone> rest = evaluate(animation, frame, true);
@@ -344,9 +442,25 @@ std::string validateAnimation(const Animation& animation) {
         return "jumlah frame harus antara 1 dan 100000";
     if (static_cast<int>(animation.bones.size()) > kMaxBones)
         return "terlalu banyak bone";
+    if (static_cast<int>(animation.armatures.size()) > kMaxArmatures)
+        return "terlalu banyak armature";
+    for (std::size_t i = 0; i < animation.armatures.size(); ++i) {
+        if (animation.armatures[i].id <= 0)
+            return "armature: id harus positif";
+        for (std::size_t j = 0; j < i; ++j)
+            if (animation.armatures[j].id == animation.armatures[i].id)
+                return "armature " + std::to_string(animation.armatures[i].id) + ": id ganda";
+    }
     for (std::size_t i = 0; i < animation.bones.size(); ++i) {
         const Bone& bone = animation.bones[i];
         const std::string where = "bone " + std::to_string(bone.id) + ": ";
+        if (!findArmature(animation, bone.armature))
+            return where + "armature tidak ada";
+        if (bone.parent != 0) {
+            const Bone* parent = findBone(animation, bone.parent);
+            if (parent && parent->armature != bone.armature)
+                return where + "armature berbeda dari induknya";
+        }
         if (bone.id <= 0)
             return where + "id harus positif";
         for (std::size_t j = 0; j < i; ++j)

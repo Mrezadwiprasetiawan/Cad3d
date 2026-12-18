@@ -5,6 +5,8 @@ add_library(interpreter STATIC
     include/cad/mesh_ops.h
     include/cad/selection.h
     include/cad/animation.h
+    include/cad/skin.h
+    include/cad/stage.h
     src/shapes.h
     src/shapes.cpp
     src/mesh_ops.cpp
@@ -15,6 +17,8 @@ add_library(interpreter STATIC
     src/build.cpp
     src/obj.cpp
     src/animation.cpp
+    src/skin.cpp
+    src/stage.cpp
 )
 add_library(cad::interpreter ALIAS interpreter)
 
@@ -33,3 +37,11 @@ add_test(NAME merge-test COMMAND merge-test)
 add_executable(animation-test tests/animation-test.cpp)
 target_link_libraries(animation-test PRIVATE interpreter cad-warnings)
 add_test(NAME animation-test COMMAND animation-test)
+
+add_executable(skin-test tests/skin-test.cpp)
+target_link_libraries(skin-test PRIVATE interpreter cad-warnings)
+add_test(NAME skin-test COMMAND skin-test)
+
+add_executable(stage-test tests/stage-test.cpp)
+target_link_libraries(stage-test PRIVATE interpreter cad-warnings)
+add_test(NAME stage-test COMMAND stage-test)

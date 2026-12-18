@@ -2,7 +2,12 @@
 
 #include <ui/Session.h>
 
+#include <cad/geometry_api.h>
+#include <cad/skin.h>
+
 #include <QPointF>
+#include <QPolygonF>
+#include <QVector3D>
 #include <QString>
 
 #include <functional>
@@ -20,6 +25,7 @@ class AnimationView;
 class DebugBar;
 class Evaluator;
 class ProjectController;
+class SceneView;
 class GeometryView;
 class Viewport;
 
@@ -48,6 +54,9 @@ public:
     AnimationView* animationView() const { return animation_; }
     bool animationMode() const { return animationMode_; }
     void setAnimationMode(bool on);
+    SceneView* sceneView() const { return scene_; }
+    bool sceneMode() const { return sceneMode_; }
+    void setSceneMode(bool on);
 
     void fileAction(const QString& id);
     void setFileChooser(FileChooser chooser) { chooser_ = std::move(chooser); }
@@ -63,7 +72,20 @@ protected:
 private:
     void showResult();
     void updateBones();
+    void updateStage();
+    void applyMode();
     void pickAt(const QPointF& position);
+    void pickArea(const QPolygonF& region, bool subtract);
+    void pickWeightVertices(const QPolygonF& region, bool subtract, const QPointF* click);
+    void pushScene();
+    void updatePickMode();
+    void updateWeightView();
+    void assignWeights(int order, const std::vector<int>& vertices, int bone, double weight);
+    void resetWeights(int order, const std::vector<int>& vertices);
+    int weightPartIndex() const;
+    const std::vector<cad::VertexInfluences>& influencesFor(std::size_t part);
+    void navigateCamera(int kind, double dx, double dy);
+    void dragStageObject(int id, const QVector3D& delta);
     void retranslate();
     void bakeBlock(int block);
     void updateTitle();
@@ -81,7 +103,19 @@ private:
     GeometryView* geometry_;
     AnimationView* animation_;
     QStackedWidget* leftStack_;
+    struct SkinCacheEntry {
+        std::size_t signature = 0;
+        bool valid = false;
+        std::vector<cad::VertexInfluences> influences;
+    };
+    cad::Scene baseScene_;
+    bool haveBase_ = false;
+    bool baseDirty_ = false;
+    bool shownDeformed_ = false;
+    std::vector<SkinCacheEntry> skinCache_;
     bool animationMode_ = false;
+    SceneView* scene_;
+    bool sceneMode_ = false;
     DebugBar* debugBar_;
     Viewport* viewport_;
     Evaluator* evaluator_;

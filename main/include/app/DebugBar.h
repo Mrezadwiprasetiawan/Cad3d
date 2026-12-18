@@ -15,6 +15,7 @@ public:
     explicit DebugBar(const ViewportOptions& initial = {}, QWidget* parent = nullptr);
 
     ViewportOptions options() const;
+    void setThroughCamera(bool on);
 
 signals:
     void optionsChanged(const app::ViewportOptions& options);
@@ -28,6 +29,7 @@ private:
     QCheckBox* vertices_;
     QCheckBox* edges_;
     QCheckBox* origin_;
+    QCheckBox* throughCamera_;
 };
 
 }  // namespace app

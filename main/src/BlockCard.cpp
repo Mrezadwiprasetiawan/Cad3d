@@ -56,7 +56,7 @@ void mute(QWidget* widget) {
 
 BlockCard::BlockCard(const cad::BlockType& type, const cad::Block& block, int number,
                      const std::vector<cad::LibraryMesh>& library, const std::vector<MergeTarget>& targets,
-                     const std::vector<MergeTarget>& bones, QWidget* parent)
+                     const cad::Animation* animation, QWidget* parent)
     : ui::View(Orientation::Vertical, parent), collapsed_(block.collapsed) {
     setSpacing(6);
 
@@ -173,7 +173,7 @@ BlockCard::BlockCard(const cad::BlockType& type, const cad::Block& block, int nu
     }
     scope_ = QStringLiteral("block");
     addParams(body_, type.params, block.values, true, [this](int k, double v) { emit valueEdited(k, v); });
-    addBoneBinding(body_, block, bones);
+    addBindingStatus(body_, block, animation);
     addModifiers(body_, block);
     addMerges(body_, block, targets);
 
@@ -280,7 +280,16 @@ void BlockCard::addSelectionEditor(ui::View* entry, int modifier, const cad::Mod
     note->setVisible(false);
     selectionNotes_[static_cast<std::size_t>(modifier)] = note;
 
-    for (std::size_t e = 0; e < selection.indices.size(); ++e) {
+    constexpr std::size_t kMaxRows = 30;
+    const std::size_t shownRows = std::min(selection.indices.size(), kMaxRows);
+    if (selection.indices.size() > shownRows) {
+        auto* more = list->emplace<QLabel>(
+            translate("card.selection.more", {QString::number(selection.indices.size() - shownRows)}));
+        more->setObjectName(QStringLiteral("selectionMore"));
+        more->setWordWrap(true);
+        mute(more);
+    }
+    for (std::size_t e = 0; e < shownRows; ++e) {
         const int element = static_cast<int>(e);
         auto* row = list->emplace<ui::View>(Orientation::Horizontal);
         row->setPadding(0);
@@ -336,6 +345,13 @@ void BlockCard::addSelectionEditor(ui::View* entry, int modifier, const cad::Mod
     pick->setCursor(Qt::PointingHandCursor);
     addRow->add(pick);
     pickButtons_[static_cast<std::size_t>(modifier)] = pick;
+    auto* clear = new QToolButton;
+    clear->setObjectName(QStringLiteral("clearSelection"));
+    clear->setText(translate("card.selection.clear"));
+    clear->setToolTip(translate("card.selection.clear.tooltip"));
+    clear->setCursor(Qt::PointingHandCursor);
+    addRow->add(clear);
+    connect(clear, &QToolButton::clicked, this, [this, modifier] { emit modifierSelectionCleared(modifier); });
     addRow->addStretch();
     connect(add, &QToolButton::clicked, this, [this, modifier] { emit modifierElementAdded(modifier); });
     connect(pick, &QToolButton::toggled, this,
@@ -428,42 +444,39 @@ void BlockCard::addModifiers(ui::View* body, const cad::Block& block) {
     }
 }
 
-void BlockCard::addBoneBinding(ui::View* body, const cad::Block& block, const std::vector<MergeTarget>& bones) {
-    if (bones.empty() && block.bone == 0)
+void BlockCard::addBindingStatus(ui::View* body, const cad::Block& block, const cad::Animation* animation) {
+    if (!animation || (block.bone == 0 && block.skin.armature == 0))
         return;
-    auto* caption = body->emplace<QLabel>(translate("card.bone"));
+    const auto armatureName = [&](int id) {
+        const cad::Armature* armature = cad::findArmature(*animation, id);
+        return armature ? QString::fromStdString(armature->name) : translate("card.binding.missing");
+    };
+    QStringList lines;
+    if (block.skin.armature != 0) {
+        QStringList names;
+        for (const cad::Bone& bone : animation->bones)
+            if (bone.armature == block.skin.armature)
+                names << QString::fromStdString(bone.name);
+        const int count = static_cast<int>(names.size());
+        if (count > 6)
+            names = names.mid(0, 6) << QStringLiteral("...");
+        lines << translate("card.binding.skin", {armatureName(block.skin.armature), QString::number(count),
+                                                 names.join(QStringLiteral(", "))});
+        if (!block.skin.overrides.empty())
+            lines << translate("card.binding.overrides", {QString::number(block.skin.overrides.size())});
+    } else {
+        const cad::Bone* bone = cad::findBone(*animation, block.bone);
+        lines << translate("card.binding.rigid", {bone ? armatureName(bone->armature) : translate("card.binding.missing"),
+                                                  bone ? QString::fromStdString(bone->name) : translate("card.binding.missing")});
+    }
+    auto* caption = body->emplace<QLabel>(translate("card.binding"));
     ui::applyFontStyle(caption, {0.9});
     mute(caption);
-
-    auto* row = body->emplace<ui::View>(Orientation::Horizontal);
-    row->setPadding(0);
-    row->setSpacing(4);
-    auto* label = row->emplace<QLabel>(translate("card.bone.follow"));
-    label->setMinimumWidth(rowLabelWidth(label));
-
-    auto* choice = new ui::ChoiceField;
-    choice->setObjectName(QStringLiteral("boneBinding"));
-    QStringList names{translate("card.bone.none")};
-    std::vector<int> ids{0};
-    int current = 0;
-    for (const MergeTarget& bone : bones) {
-        if (bone.id == block.bone)
-            current = static_cast<int>(ids.size());
-        ids.push_back(bone.id);
-        names << bone.label;
-    }
-    if (block.bone != 0 && current == 0) {
-        current = static_cast<int>(ids.size());
-        ids.push_back(block.bone);
-        names << translate("card.bone.missing");
-    }
-    choice->setChoices(names);
-    choice->setIndex(current);
-    row->add(choice, 1);
-    connect(choice, &ui::ChoiceField::indexChanged, this, [this, ids](int i) {
-        if (i >= 0 && i < static_cast<int>(ids.size()))
-            emit boneChanged(ids[static_cast<std::size_t>(i)]);
-    });
+    auto* info = body->emplace<QLabel>(lines.join(QLatin1Char('\n')));
+    info->setObjectName(QStringLiteral("bindingStatus"));
+    info->setWordWrap(true);
+    info->setToolTip(translate("card.binding.tooltip"));
+    info->setTextInteractionFlags(Qt::TextSelectableByMouse);
 }
 
 void BlockCard::addMerges(ui::View* body, const cad::Block& block, const std::vector<MergeTarget>& targets) {

@@ -7,6 +7,7 @@
 
 #include <QMatrix4x4>
 
+#include <algorithm>
 #include <cstdio>
 
 namespace {
@@ -85,6 +86,33 @@ int main() {
         CHECK(app::pickBone(bones, vp, size, b) == 1);
         CHECK(app::pickBone(bones, vp, size, QPointF(5, 5)) == -1);
         CHECK(app::pickBone({}, vp, size, a) == -1);
+    }
+
+    {
+        cad::Scene scene;
+        cad::Part part;
+        part.mesh = mesh;
+        scene.parts.push_back(part);
+        const app::DepthMap depth(scene, vp, size);
+        const QPolygonF everything(QRectF(0, 0, 400, 400));
+        const auto count = [&](cad::SelectionKind kind, const QPolygonF& region, bool occlude) {
+            return app::pickElementsInRegion(mesh, kind, model, vp, size, region, occlude ? &depth : nullptr);
+        };
+        CHECK(count(cad::SelectionKind::Vertex, everything, false).size() == 8);
+        CHECK(count(cad::SelectionKind::Vertex, everything, true).size() == 4);
+        CHECK(count(cad::SelectionKind::Face, everything, false).size() == mesh.faceSizes.size());
+        const auto faces = count(cad::SelectionKind::Face, everything, true);
+        CHECK(!faces.empty() && faces.size() < mesh.faceSizes.size());
+        CHECK(std::find(faces.begin(), faces.end(), face) != faces.end());
+        CHECK(!count(cad::SelectionKind::Edge, everything, true).empty());
+        CHECK(count(cad::SelectionKind::Edge, everything, false).size() > count(cad::SelectionKind::Edge, everything, true).size());
+
+        QPolygonF corner;
+        const QPointF c = screenOf(vp, QVector3D(5, 5, 5), size);
+        corner << c + QPointF(-6, -6) << c + QPointF(6, -6) << c + QPointF(6, 6) << c + QPointF(-6, 6);
+        CHECK(count(cad::SelectionKind::Vertex, corner, true).size() == 1);
+        CHECK(count(cad::SelectionKind::Vertex, QPolygonF(QRectF(0, 0, 5, 5)), false).empty());
+        CHECK(count(cad::SelectionKind::Vertex, QPolygonF(), false).empty());
     }
 
     return failures == 0 ? 0 : 1;

@@ -55,10 +55,25 @@ public:
     int focusModifier() const { return focusModifier_; }
     bool pickTarget(int& block, int& modifier, cad::SelectionKind& kind) const;
     bool togglePickedElement(int element);
+    // Menambah (atau, bila `subtract`, melepas) banyak elemen sekaligus ke seleksi modifier yang sedang dipilih; satu langkah undo.
+    bool applyPickedElements(const std::vector<int>& elements, bool subtract);
+
+    // Binding block ke animasi (diatur dari mode Animasi). `order` = indeks preorder block. Kaku: satu bone; Skin: semua
+    // bone satu armature dengan bobot per vertex. Keduanya saling lepas; 0 melepas. Satu langkah undo, geometri dievaluasi ulang.
+    bool setBlockRigid(int order, int bone);
+    bool setBlockSkin(int order, int armature);
+    bool setSkinSharpness(int order, double sharpness);
+    // `changes`: vertex -> bobot baru (kosong = kembali ke otomatis). `vertexCount` = jumlah vertex mesh hasil block.
+    bool setSkinOverrides(int order, int vertexCount, const std::map<int, std::vector<cad::Influence>>& changes);
+    bool clearSkinOverrides(int order);
 
     const cad::Animation& animation() const { return document_.animation; }
     // Mengganti data animasi sebagai satu langkah undo (tanpa evaluasi ulang geometri); memancarkan animationChanged().
     void setAnimation(cad::Animation animation, const QString& coalesceKey = {});
+
+    const cad::Stage& stage() const { return document_.stage; }
+    // Mengganti kamera/cahaya sebagai satu langkah undo (tanpa evaluasi ulang geometri); memancarkan stageChanged().
+    void setStage(cad::Stage stage, const QString& coalesceKey = {});
 
     void setLibrary(std::vector<cad::LibraryMesh> library);
     void addToLibrary(const QString& name, std::shared_ptr<const cad::Mesh> mesh);
@@ -71,6 +86,8 @@ public:
 signals:
     void changed();
     void animationChanged();
+    void stageChanged();
+    void bindingsChanged();
     void focusChanged(int block, int modifier);
     void pickModeChanged(bool active);
     void bakeRequested(int block);
@@ -82,7 +99,7 @@ protected:
 
 private:
     void rebuildCards();
-    void commit(const QString& coalesceKey = {}, bool geometry = true);
+    void commit(const QString& coalesceKey = {}, bool geometry = true, bool stage = false);
     QString boneSignature() const;
     void trimHistory();
     void restore(cad::Document document);

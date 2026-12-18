@@ -1,3 +1,6 @@
+#include <cad/blocks.h>
+#include <cad/skin.h>
+#include <QLabel>
 #include <app/AnimationView.h>
 #include <app/Evaluator.h>
 #include <app/GeometryView.h>
@@ -195,15 +198,14 @@ void testBinding() {
     app::AnimationView view(&geometry);
     geometry.addBlock(QStringLiteral("cube"));
     CHECK(geometry.document().blocks.size() == 1);
-    CHECK(geometry.findChild<ui::ChoiceField*>(QStringLiteral("boneBinding")) == nullptr);
+    CHECK(geometry.findChild<QLabel*>(QStringLiteral("bindingStatus")) == nullptr);
     const int bone = view.addBone(false);
     QCoreApplication::processEvents();
-    auto* choice = geometry.findChild<ui::ChoiceField*>(QStringLiteral("boneBinding"));
-    CHECK(choice != nullptr);
-    if (choice) {
-        emit choice->indexChanged(1);
-    }
+    CHECK(view.bindRigid(0, bone));
+    QCoreApplication::processEvents();
     CHECK(geometry.document().blocks[0].bone == bone);
+    CHECK(geometry.findChild<QLabel*>(QStringLiteral("bindingStatus")) != nullptr);
+    CHECK(geometry.findChild<ui::ChoiceField*>(QStringLiteral("boneBinding")) == nullptr);
 
     cad::Keyframe key;
     key.frame = 10;
@@ -257,10 +259,7 @@ void testBoundMeshMoves() {
         typeValue(rotZ, QStringLiteral("90"));
 
     session.setAnimationMode(false);
-    auto* choice = session.geometryView()->findChild<ui::ChoiceField*>(QStringLiteral("boneBinding"));
-    CHECK(choice != nullptr);
-    if (choice)
-        emit choice->indexChanged(1);
+    CHECK(session.animationView()->bindRigid(0, bone));
     CHECK(session.geometryView()->document().blocks[0].bone == bone);
     waitEvaluated(session);
     CHECK(session.viewport()->scene().parts.size() == 1);
@@ -285,11 +284,53 @@ void testBoundMeshMoves() {
         CHECK(std::fabs(start[k] - rest[static_cast<std::size_t>(k)]) < 1e-4f);
 }
 
+void testPlayMovesBoundMesh() {
+    app::MainSession session;
+    session.setAnimationMode(true);
+    app::AnimationView* view = session.animationView();
+    const int bone = view->addBone(false);
+    QCoreApplication::processEvents();
+    for (int step = 0; step <= 5; ++step) {
+        view->setFrame(step * 10);
+        QCoreApplication::processEvents();
+        auto* rotZ = view->findChild<ui::NumberField*>(QStringLiteral("poseRot2"));
+        CHECK(rotZ != nullptr);
+        if (rotZ)
+            typeValue(rotZ, QString::number(step * 10 + (step == 0 ? 0 : 0)));
+        if (step == 0)
+            view->addKey();
+        QCoreApplication::processEvents();
+    }
+    CHECK(session.geometryView()->animation().bones[0].keys.size() == 6);
+    session.setAnimationMode(false);
+    CHECK(session.animationView()->bindRigid(0, bone));
+    waitEvaluated(session);
+    CHECK(session.viewport()->scene().parts[0].bone == bone);
+    session.setAnimationMode(true);
+    view->setFrame(0);
+    std::array<float, 16> a{}, b{};
+    std::copy(std::begin(session.viewport()->scene().parts[0].transform),
+              std::end(session.viewport()->scene().parts[0].transform), a.begin());
+    view->play();
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 700)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    CHECK(view->isPlaying());
+    std::copy(std::begin(session.viewport()->scene().parts[0].transform),
+              std::end(session.viewport()->scene().parts[0].transform), b.begin());
+    view->pause();
+    bool differs = false;
+    for (int k = 0; k < 16; ++k)
+        differs = differs || std::fabs(a[static_cast<std::size_t>(k)] - b[static_cast<std::size_t>(k)]) > 1e-4f;
+    CHECK(differs);
+}
+
 void testMainSessionMode() {
     app::MainSession session;
     CHECK(session.tabs()->tabCount() == 3);
     ui::ModeTabBar* modes = session.modeTabs();
-    CHECK(modes->tabCount() == 2 && modes->current() == 0);
+    CHECK(modes->tabCount() == 3 && modes->current() == 0);
     CHECK(!session.animationMode());
     const QPointF click = modes->tabRect(1).center();
     QMouseEvent press(QEvent::MouseButtonPress, click, modes->mapToGlobal(click), Qt::LeftButton, Qt::LeftButton,
@@ -326,6 +367,114 @@ void testMainSessionMode() {
 
 }  // namespace
 
+void testSkin() {
+    app::MainSession session;
+    session.setAnimationMode(true);
+    app::AnimationView* view = session.animationView();
+    app::GeometryView* geometry = session.geometryView();
+    const int armature = view->addArmature();
+    CHECK(armature == 1);
+    cad::Animation a = geometry->animation();
+    a.bones[0].length = 10;
+    a.bones[0].restPosition = {0, 0, -5};
+    const int child = cad::addBone(a, a.bones[0].id);
+    cad::findBone(a, child)->length = 10;
+    cad::Keyframe zero;
+    zero.frame = 0;
+    cad::setKey(*cad::findBone(a, child), zero);
+    cad::Keyframe bent;
+    bent.frame = 10;
+    bent.pose.rotation = {0, 90, 0};
+    cad::setKey(*cad::findBone(a, child), bent);
+    geometry->setAnimation(a);
+    QCoreApplication::processEvents();
+
+    CHECK(view->bindSkin(0, armature));
+    CHECK(geometry->document().blocks[0].skin.armature == armature && geometry->document().blocks[0].bone == 0);
+    waitEvaluated(session);
+    CHECK(session.viewport()->scene().parts.size() == 1);
+    if (session.viewport()->scene().parts.size() != 1)
+        return;
+    CHECK(session.viewport()->scene().parts[0].skin.armature == armature && session.viewport()->scene().parts[0].bone == 0);
+
+    view->setFrame(0);
+    const std::vector<float> rest = session.viewport()->scene().parts[0].mesh.positions;
+    view->setFrame(10);
+    const std::vector<float> bentPositions = session.viewport()->scene().parts[0].mesh.positions;
+    CHECK(rest.size() == bentPositions.size() && rest != bentPositions);
+    view->setFrame(0);
+    CHECK(session.viewport()->scene().parts[0].mesh.positions == rest);
+
+    session.setAnimationMode(false);
+    QCoreApplication::processEvents();
+    auto* status = geometry->findChild<QLabel*>(QStringLiteral("bindingStatus"));
+    CHECK(status != nullptr && status->text().contains(QStringLiteral("Skin")));
+    CHECK(session.viewport()->scene().parts[0].mesh.positions == rest);
+
+    session.setAnimationMode(true);
+    view->setWeightBlock(0);
+    QCoreApplication::processEvents();
+    CHECK(view->weightBlock() == 0 && session.viewport()->pickMode());
+    view->applyWeightSelection({0, 1, 1}, false);
+    CHECK(view->weightSelection().size() == 2);
+    view->toggleWeightVertex(1);
+    CHECK(view->weightSelection().size() == 1);
+    view->applyWeightSelection({1}, false);
+    view->selectBone(a.bones[0].id);
+    QCoreApplication::processEvents();
+    auto* assign = view->findChild<QToolButton*>(QStringLiteral("weightSet"));
+    CHECK(assign != nullptr && assign->isEnabled());
+    if (assign)
+        assign->click();
+    waitEvaluated(session);
+    CHECK(geometry->document().blocks[0].skin.overrides.size() == 2);
+    CHECK(geometry->document().blocks[0].skin.vertexCount == 8);
+
+    QCoreApplication::processEvents();
+    auto* reset = view->findChild<QToolButton*>(QStringLiteral("weightReset"));
+    CHECK(reset != nullptr);
+    if (reset)
+        reset->click();
+    waitEvaluated(session);
+    CHECK(geometry->document().blocks[0].skin.overrides.empty());
+
+    CHECK(view->bindRigid(0, child));
+    CHECK(geometry->document().blocks[0].skin.armature == 0 && view->weightBlock() == -1);
+    CHECK(view->removeArmature(armature));
+    CHECK(geometry->animation().bones.empty());
+}
+
+void testSkinFile() {
+    cad::Document doc;
+    doc.blocks.push_back(cad::makeBlock("cube"));
+    cad::ensureBlockIds(doc);
+    const int armature = cad::addArmature(doc.animation);
+    cad::addBone(doc.animation, doc.animation.bones[0].id);
+    doc.blocks[0].skin.armature = armature;
+    doc.blocks[0].skin.sharpness = 5.0;
+    cad::setSkinOverride(doc.blocks[0].skin, 8, 2, {{1, 0.25f}, {2, 0.75f}});
+    cad::setSkinOverride(doc.blocks[0].skin, 8, 6, {{2, 1.0f}});
+    const QByteArray data = app::serializeProject(doc);
+    cad::Document back;
+    QString error;
+    CHECK(app::parseProject(data, back, &error));
+    CHECK(back.animation.armatures.size() == 1 && back.animation.bones.size() == 2);
+    CHECK(back.blocks[0].skin.armature == armature && back.blocks[0].skin.sharpness == 5.0);
+    CHECK(back.blocks[0].skin.vertexCount == 8 && back.blocks[0].skin.overrides.size() == 2);
+    CHECK(back.blocks[0].skin.overrides[0].weights.size() == 2 && back.blocks[0].skin.overrides[1].vertex == 6);
+
+    QByteArray unordered = data;
+    unordered.replace("\"vertex\": 6", "\"vertex\": 1");
+    CHECK(!app::parseProject(unordered, back, &error) && error.contains(QStringLiteral("skin")));
+
+    QByteArray legacy = data;
+    legacy.replace("\"armature\": 1,", "");
+    legacy.replace("\"armatures\": [", "\"unused\": [");
+    cad::Document migrated;
+    CHECK(app::parseProject(legacy, migrated, &error));
+    CHECK(migrated.animation.armatures.size() == 1 && migrated.animation.bones[1].armature == migrated.animation.bones[0].armature);
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     app::Language::instance().install(app::Language::prepare(app::Language::directory(), QStringLiteral("id")));
@@ -334,7 +483,10 @@ int main(int argc, char** argv) {
     testProjectRoundtrip();
     testBinding();
     testBoundMeshMoves();
+    testPlayMovesBoundMesh();
     testMainSessionMode();
+    testSkin();
+    testSkinFile();
     if (failures == 0)
         std::puts("animation-view-test: ok");
     return failures == 0 ? 0 : 1;

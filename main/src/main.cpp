@@ -16,6 +16,7 @@
 #include <ui/Theme.h>
 
 #include <app/AnimationView.h>
+#include <app/SceneView.h>
 #include <cad/blocks.h>
 
 #include <QApplication>
@@ -287,9 +288,10 @@ void captureScreens(ui::SessionHost& host, app::MainSession* session, const QStr
     });
     QTimer::singleShot(18700, &host, [session] { session->setAnimationMode(false); });
     QTimer::singleShot(18900, &host, [session] {
-        if (auto* choice = session->geometryView()->findChild<ui::ChoiceField*>(QStringLiteral("boneBinding")))
-            emit choice->indexChanged(1);
+        if (!session->geometryView()->animation().bones.empty())
+            session->animationView()->bindRigid(0, session->geometryView()->animation().bones.front().id);
     });
+    QTimer::singleShot(19400, &host, [save] { save(QStringLiteral("main-bind-geometry.png")); });
     QTimer::singleShot(19800, &host, [session] {
         session->setAnimationMode(true);
         session->animationView()->setFrame(20);
@@ -297,7 +299,61 @@ void captureScreens(ui::SessionHost& host, app::MainSession* session, const QStr
     QTimer::singleShot(20400, &host, [save] { save(QStringLiteral("main-bind-20.png")); });
     QTimer::singleShot(20500, &host, [session] { session->animationView()->setFrame(0); });
     QTimer::singleShot(21000, &host, [save] { save(QStringLiteral("main-bind-0.png")); });
-    QTimer::singleShot(21500, &host, [] { QCoreApplication::exit(0); });
+    QTimer::singleShot(21500, &host, [session] {
+        cad::Document doc;
+        doc.blocks.push_back(cad::makeBlock("cube"));
+        cad::Stage& st = doc.stage;
+        const int cam = cad::addCamera(st);
+        cad::findCamera(st, cam)->position = {-30, 30, 20};
+        cad::findCamera(st, cam)->fov = 35;
+        const int point = cad::addLight(st, cad::LightType::Point);
+        cad::findLight(st, point)->position = {25, 10, 25};
+        cad::findLight(st, point)->color = {1.0, 0.55, 0.25};
+        cad::findLight(st, point)->range = 160;
+        const int spot = cad::addLight(st, cad::LightType::Spot);
+        cad::findLight(st, spot)->position = {-20, -25, 30};
+        cad::findLight(st, spot)->color = {0.4, 0.6, 1.0};
+        cad::findLight(st, spot)->spotAngle = 50;
+        st.ambient = 0.15;
+        session->geometryView()->setDocument(doc);
+        session->setSceneMode(true);
+        session->sceneView()->selectObject(cam);
+        session->viewport()->frameScene();
+    });
+    QTimer::singleShot(22800, &host, [save] { save(QStringLiteral("main-scene-gizmos.png")); });
+    QTimer::singleShot(23000, &host, [session] { session->sceneView()->viewThrough(session->geometryView()->stage().activeCamera); });
+    QTimer::singleShot(23800, &host, [save] { save(QStringLiteral("main-scene-camera.png")); });
+    QTimer::singleShot(24200, &host, [session] {
+        cad::Document doc;
+        doc.blocks.push_back(cad::makeBlock("sphere"));
+        const int armature = cad::addArmature(doc.animation);
+        cad::Animation& a = doc.animation;
+        a.bones[0].restPosition = {0, 0, -5};
+        a.bones[0].length = 5;
+        const int upper = cad::addBone(a, a.bones[0].id);
+        cad::findBone(a, upper)->length = 5;
+        cad::Keyframe zero;
+        zero.frame = 0;
+        cad::Keyframe bent;
+        bent.frame = 10;
+        bent.pose.rotation = {0, 70, 0};
+        cad::setKey(*cad::findBone(a, upper), zero);
+        cad::setKey(*cad::findBone(a, upper), bent);
+        doc.blocks[0].skin.armature = armature;
+        session->geometryView()->setDocument(doc);
+        session->setAnimationMode(true);
+        session->animationView()->selectBone(upper);
+        session->animationView()->setFrame(0);
+        session->viewport()->frameScene();
+    });
+    QTimer::singleShot(25200, &host, [session] {
+        session->animationView()->setWeightBlock(0);
+        session->animationView()->applyWeightSelection({0, 1, 2}, false);
+    });
+    QTimer::singleShot(26200, &host, [save] { save(QStringLiteral("main-skin-weights.png")); });
+    QTimer::singleShot(26400, &host, [session] { session->animationView()->setFrame(10); });
+    QTimer::singleShot(27200, &host, [save] { save(QStringLiteral("main-skin-bent.png")); });
+    QTimer::singleShot(27500, &host, [] { QCoreApplication::exit(0); });
 }
 
 }  // namespace

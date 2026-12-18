@@ -988,6 +988,25 @@ bool dropMissingBones(std::vector<Block>& blocks, const Animation& animation) {
             block.bone = 0;
             changed = true;
         }
+        if (block.skin.armature != 0) {
+            if (!findArmature(animation, block.skin.armature)) {
+                block.skin = Skin{};
+                changed = true;
+            } else {
+                const std::size_t before = block.skin.overrides.size();
+                for (SkinVertex& o : block.skin.overrides)
+                    std::erase_if(o.weights, [&](const Influence& i) {
+                        const Bone* bone = findBone(animation, i.bone);
+                        return !bone || bone->armature != block.skin.armature;
+                    });
+                std::erase_if(block.skin.overrides, [](const SkinVertex& o) { return o.weights.empty(); });
+                changed = changed || before != block.skin.overrides.size();
+            }
+        }
+        if (block.skin.armature != 0 && block.bone != 0) {
+            block.bone = 0;
+            changed = true;
+        }
         changed = dropMissingBones(block.children, animation) || changed;
     }
     return changed;

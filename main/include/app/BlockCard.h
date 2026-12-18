@@ -10,6 +10,7 @@
 
 #include <ui/View.h>
 
+#include <cad/animation.h>
 #include <cad/blocks.h>
 
 class QLabel;
@@ -32,7 +33,7 @@ public:
 
     BlockCard(const cad::BlockType& type, const cad::Block& block, int number,
               const std::vector<cad::LibraryMesh>& library = {}, const std::vector<MergeTarget>& targets = {},
-              const std::vector<MergeTarget>& bones = {}, QWidget* parent = nullptr);
+              const cad::Animation* animation = nullptr, QWidget* parent = nullptr);
 
     bool isCollapsed() const { return collapsed_; }
     void setSelectionInfo(int modifier, const QStringList& texts, const QString& message = {}, bool error = false);
@@ -47,7 +48,6 @@ signals:
     void childRequested(const QString& typeId);
     void bakeRequested();
     void duplicateRequested();
-    void boneChanged(int boneId);
     void mergeAddRequested();
     void mergeRemoveRequested(int index);
     void mergeApplyRequested(int index);
@@ -61,6 +61,7 @@ signals:
     void modifierKindChanged(int modifier, int kind);
     void modifierElementAdded(int modifier);
     void modifierElementRemoved(int modifier, int element);
+    void modifierSelectionCleared(int modifier);
     void modifierElementStepped(int modifier, int element, int delta);
     void modifierFocused(int modifier);
     void modifierPickToggled(int modifier, bool active);
@@ -77,7 +78,7 @@ private:
     void addRow(ui::View* body, const std::vector<cad::ParamDesc>& params, const std::vector<double>& values,
                 int begin, int end, const EditFn& onEdit);
     void addModifiers(ui::View* body, const cad::Block& block);
-    void addBoneBinding(ui::View* body, const cad::Block& block, const std::vector<MergeTarget>& bones);
+    void addBindingStatus(ui::View* body, const cad::Block& block, const cad::Animation* animation);
     void addMerges(ui::View* body, const cad::Block& block, const std::vector<MergeTarget>& targets);
     void addSelectionEditor(ui::View* entry, int modifier, const cad::ModifierType& type,
                             const cad::Selection& selection);

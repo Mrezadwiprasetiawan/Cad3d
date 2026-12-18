@@ -167,6 +167,23 @@ void testFocusAndPick() {
     CHECK(view.document().blocks[0].modifiers[0].selection.indices == std::vector<int>{3});
     CHECK(!view.togglePickedElement(-1));
 
+    CHECK(view.applyPickedElements({3, 5, 6, 5, 7}, false));
+    flush();
+    CHECK(view.document().blocks[0].modifiers[0].selection.indices == (std::vector<int>{3, 5, 6, 7}));
+    CHECK(!view.applyPickedElements({5}, false));
+    CHECK(view.applyPickedElements({5, 6, 99}, true));
+    flush();
+    CHECK(view.document().blocks[0].modifiers[0].selection.indices == (std::vector<int>{3, 7}));
+    CHECK(!view.applyPickedElements({}, false));
+    auto* clearButton = view.findChild<QToolButton*>(QStringLiteral("clearSelection"));
+    CHECK(clearButton != nullptr);
+    if (clearButton)
+        clearButton->click();
+    flush();
+    CHECK(view.document().blocks[0].modifiers[0].selection.indices.empty());
+    CHECK(view.togglePickedElement(3));
+    flush();
+
     addModifier(QStringLiteral("Geser"));
     CHECK(focusModifier == 1 && !pickMode && pickEvents == 2);
     CHECK(!view.pickTarget(block, modifier, kind));
